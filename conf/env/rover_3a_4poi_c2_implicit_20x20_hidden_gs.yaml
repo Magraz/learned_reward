@@ -1,0 +1,14 @@
+# @package _global_
+# rover_2a_4poi_c2_implicit_20x20_hidden_gs with 3 rovers instead of 2; every coupling stays 2.
+# Still one POI pays at a time (3 rovers, coupling 2): a rover
+# beyond the coupling adds nothing to a POI's payout.
+# Everything else is the source's: arena, spawn box, POIs, values, max_steps,
+# hiding and the global state, now 18 values (3 rovers, 4 POIs).
+# Scripted plan (policies.ROUTE_PLANS): the whole team on the 2-rover
+# route together.
+defaults:
+  - rover_2a_4poi_c2_implicit_20x20_hidden_gs
+  - _self_
+
+env:
+  n_agents: 3

@@ -15,6 +15,7 @@ def _dispatch(
     checkpoint: bool = False,
     evaluate: bool = False,
     debug: bool = False,
+    view_dir: Path | None = None,
 ):
     """Build the per-algorithm Experiment + Runner and run it.
 
@@ -22,7 +23,8 @@ def _dispatch(
     `batch_dir` is only used by the runners for `combined_affinities` checkpoint
     resolution (`batch_dir.parents[1]/results`); `results_dir` is the runner's
     `trials_dir` (`results/<batch>/<name>`), under which it writes
-    `<trial_id>/{logs,models,videos}`.
+    `<trial_id>/{logs,models,videos}`. `view_dir` is where `view` saves its
+    figures (None: the trial's `logs/rover/`).
     """
 
     match (algorithm):
@@ -68,7 +70,7 @@ def _dispatch(
             )
 
     if view:
-        runner.view()
+        runner.view(view_dir)
     elif evaluate:
         runner.evaluate()
     else:

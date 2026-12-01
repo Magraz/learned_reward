@@ -20,7 +20,9 @@ uv run python train.py -m algorithm=rmappo_jax env=rover_2poi_c2 \
 ```
 
 Each trial writes `arena.png` and three `trajectory_seed<seed>.png` files to
-`experiments/results/<env>/<model>/<trial_id>/logs/rover/`. The trajectory plots
+`plotting/rover/learned_trajectories/<env>/<model>/<trial_id>/` (the `view_dir`
+setting; `view_dir=null` writes them into the trial's own `logs/rover/`
+instead). The trajectory plots
 show rover paths, POI payouts and cumulative team reward. Actions are
 deterministic; the recurrent policy keeps its GRU state across steps and resets
 it between episodes. Reset seeds are the trial's training seed + 1, + 2 and + 3,

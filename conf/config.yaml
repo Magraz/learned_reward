@@ -1,6 +1,6 @@
 # Hydra composition root. A run = algorithm × env × model × seeds.
 #
-#   uv run python train.py env=rover_4poi_c1234 model=mappo_mlp trial_id=0
+#   uv run python train.py env=rover_4a_4poi_c1234 model=mappo_mlp trial_id=0
 #   uv run python train.py -m model=rmappo,mappo_mlp trial_id=0,1,2   # sweep
 #   uv run python train.py algorithm=mappo_jax model=mlp trial_id=0
 #
@@ -14,7 +14,7 @@
 # params.random_seeds. `_self_` last lets this file's top-level keys win.
 defaults:
   - algorithm: rmappo_jax
-  - env: rover_2poi_c2
+  - env: rover_4a_2poi_c2
   - model: rmappo
   - seeds: standard
   - _self_
@@ -22,6 +22,11 @@ defaults:
 device: cpu
 trial_id: debug
 view: false
+# Where view=true saves its figures: <view_dir>/<env group>/<model group>/<trial_id>/.
+# A relative path is taken from the repository root. null = inside the run,
+# experiments/results/<env group>/<model group>/<trial_id>/logs/rover/ (where
+# every view wrote before 2026-11-30).
+view_dir: plotting/rover/learned_trajectories
 checkpoint: false
 evaluate: false
 debug: false

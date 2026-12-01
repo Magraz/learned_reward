@@ -39,7 +39,6 @@ import jax.numpy as jnp
 
 from algorithms.mappo_jax.trainer import (
     EvalPolicy,
-    global_state_dim,
     global_state_fn,
     make_eval_fn,
     per_agent_rewards,
@@ -95,6 +94,11 @@ def validate(config: RMAPPOConfig, env):
             "manager_masks_reward gates the reward by the POI manager's mask: "
             "it needs use_poi_manager: true"
         )
+    if config.critic_sees_manager_mask and not config.use_poi_manager:
+        raise ValueError(
+            "critic_sees_manager_mask feeds the POI manager's mask to the rovers' "
+            "critic: it needs use_poi_manager: true"
+        )
     if config.use_poi_manager:
         manager_lib.validate_manager(config, env)
 
@@ -143,7 +147,9 @@ def make_train(config: RMAPPOConfig, env):
     obs_dim = env.observation_dim
     action_dim = env.action_dim
     discrete = getattr(env, "discrete", False)
-    gs_dim = global_state_dim(env)
+    # The rovers' critic input: the global state, plus the manager's mask
+    # under `critic_sees_manager_mask` (manager.critic_input).
+    critic_dim = manager_lib.critic_input_dim(config, env)
     _global_state = global_state_fn(env)
     recurrent = config.use_recurrent_policy
     per_agent = per_agent_rewards(env)
@@ -192,7 +198,7 @@ def make_train(config: RMAPPOConfig, env):
     def init_fn(rng: jax.Array) -> RunnerState:
         rng, init_rng, reset_rng = jax.random.split(rng, 3)
         train_state = create_train_state(
-            init_rng, config, obs_dim, gs_dim, action_dim, discrete, num_updates,
+            init_rng, config, obs_dim, critic_dim, action_dim, discrete, num_updates,
             n_critic_outputs=n_critic_outputs(env),
         )
         if use_manager:
@@ -228,6 +234,11 @@ def make_train(config: RMAPPOConfig, env):
                 train_state, global_state, mask, env_state,
                 jax.random.fold_in(action_rng, 1), deterministic=False,
             )
+        # What the rovers' critic reads (and the buffer stores): the global
+        # state, followed by the step's mask under `critic_sees_manager_mask`.
+        critic_in = manager_lib.critic_input(
+            config, global_state, manager_out[0] if use_manager else None
+        )
         action_mask = _avail(env_state)
         actions, log_probs, next_actor_h = actor_step(
             train_state.actor_ts.apply_fn,
@@ -243,7 +254,7 @@ def make_train(config: RMAPPOConfig, env):
         values, next_critic_h = critic_step(
             train_state.critic_ts.apply_fn,
             train_state.critic_ts.params,
-            global_state,
+            critic_in,
             critic_h,
             mask,
             n_agents,
@@ -283,7 +294,7 @@ def make_train(config: RMAPPOConfig, env):
 
         transition = Transition(
             obs=obs,
-            global_state=global_state,
+            global_state=critic_in,
             actor_h=actor_h,
             critic_h=critic_h,
             mask=mask,
@@ -334,10 +345,21 @@ def make_train(config: RMAPPOConfig, env):
         )
         # `compute`: the bootstrap value of the step after the rollout.
         last_global_state = _global_state(obs, env_state)
+        bootstrap_mask = None
+        if config.critic_sees_manager_mask:
+            # The manager has not chosen this state's mask yet (the next
+            # rollout draws it), so V(s_T, mask) takes one draw from the
+            # current manager: an unbiased estimate of E_mask[V(s_T, mask)].
+            # fold_in does not advance `rng`, so every key chain is a run's
+            # without the flag.
+            bootstrap_mask, _, _ = manager_lib.manager_step(
+                rs.train_state.manager, last_global_state, mask,
+                jax.random.fold_in(rng, 2), deterministic=False,
+            )
         last_value, _ = critic_step(
             rs.train_state.critic_ts.apply_fn,
             rs.train_state.critic_ts.params,
-            last_global_state,
+            manager_lib.critic_input(config, last_global_state, bootstrap_mask),
             critic_h,
             mask,
             n_agents,

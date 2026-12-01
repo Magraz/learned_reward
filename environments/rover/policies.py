@@ -143,6 +143,35 @@ ROUTE_PLANS = {
     "rover_6a_3poi_c3_implicit": (((2, 0), 3), ((1,), 3)),
     "rover_6a_3poi_c3_implicit_ord": (((2, 0), 3), ((1,), 3)),
 }
+# More rovers than the coupling needs (2026-12-01): `rover_<n>a_<family>_gs`
+# and `_hidden_gs` are `rover_<n0>a_<family>`'s groups with n = n0 + 1 .. n0 + 3
+# rovers and every coupling kept. The whole team takes the source's route
+# together: a rover beyond the coupling adds nothing to a POI's payout, so it
+# collects what the source team does. Splitting the team (possible once
+# n >= 2 x coupling) could collect more on the grid; not searched. These
+# families have no base group with the larger team, so their plans are keyed by
+# the `_gs` and `_hidden_gs` groups themselves.
+MORE_ROVER_FAMILIES = {  # family: rovers in its source group (= its coupling)
+    "3poi_c1_implicit012": 1,
+    "3poi_c2_implicit": 2,
+    "4poi_c1_implicit_20x20": 1,
+    "4poi_c2_implicit_20x20": 2,
+    "6poi_c1_implicit_26x26": 1,
+    "6poi_c2_implicit_26x26": 2,
+    "16poi_c1_grid": 1,
+    "16poi_c2_grid": 2,
+}
+# The family name of the larger teams, where it differs from the source's.
+# rover_2a_3poi_c2_implicit's take "implicit012", as its 1-rover version
+# rover_1a_3poi_c1_implicit012 does: rover_3a_3poi_c3_implicit is another layout.
+MORE_ROVER_NAMES = {"3poi_c2_implicit": "3poi_c2_implicit012"}
+ROUTE_PLANS.update({
+    f"rover_{n}a_{MORE_ROVER_NAMES.get(family, family)}{suffix}":
+        ((ROUTE_PLANS[f"rover_{n0}a_{family}"][0][0], n),)
+    for family, n0 in MORE_ROVER_FAMILIES.items()
+    for n in range(n0 + 1, n0 + 4)
+    for suffix in ("_gs", "_hidden_gs")
+})
 # Suffixes that change what the rovers sense or what the critic reads, never
 # the task, so a group carrying one uses its parent's plan. These rovers read
 # the true state, so neither changes their route:

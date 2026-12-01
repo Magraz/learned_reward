@@ -17,9 +17,19 @@ import jax.numpy as jnp
 import numpy as np
 from flax.serialization import from_bytes, msgpack_restore, to_bytes
 
-from algorithms.mappo_jax.run import MAPPO_JAX_Runner, make_base_env, make_env
+from algorithms.mappo_jax.run import (
+    MAPPO_JAX_Runner,
+    check_loaded_shapes,
+    make_base_env,
+    make_env,
+)
 from algorithms.mappo_jax.trainer import global_state_dim, global_state_fn
-from algorithms.rmappo_jax.manager import init_manager, observe_with_manager
+from algorithms.rmappo_jax.manager import (
+    critic_input,
+    critic_input_dim,
+    init_manager,
+    observe_with_manager,
+)
 from algorithms.rmappo_jax.mappo import (
     RMAPPOTrainState,
     create_train_state,
@@ -200,6 +210,13 @@ class RMAPPO_JAX_Runner(MAPPO_JAX_Runner):
                     if config.manager_masks_reward
                     else "off"
                 )
+                + " | critic sees mask: "
+                + (
+                    f"on (critic input {global_state_dim(self.env)} + "
+                    f"{self.env.n_pois})"
+                    if config.critic_sees_manager_mask
+                    else "off"
+                )
             )
         self._print_base_env()
 
@@ -227,6 +244,12 @@ class RMAPPO_JAX_Runner(MAPPO_JAX_Runner):
             return denormalize_values(value_norm, values, config), h
 
         return apply, lambda batch: zero_hidden(config, (batch,))
+
+    def _critic_input(self, global_state, poi_mask):
+        """The critic's input as training builds it (`manager.critic_input`):
+        the global state, plus the manager's mask under
+        `critic_sees_manager_mask`."""
+        return critic_input(self.config, global_state, poi_mask)
 
     # ------------------------------------------------------------------ io
 
@@ -298,7 +321,9 @@ class RMAPPO_JAX_Runner(MAPPO_JAX_Runner):
         with open(path, "rb") as f:
             data = f.read()
         self._check_config_meta(msgpack_restore(data), path)
-        loaded = from_bytes(self._checkpoint_tree(runner_state, eval_rng), data)
+        template = self._checkpoint_tree(runner_state, eval_rng)
+        loaded = from_bytes(template, data)
+        check_loaded_shapes(template, loaded, path)
         print(f"Train state loaded from {path} (episodes restart from reset)")
         manager = None
         if "manager" in loaded:
@@ -324,7 +349,7 @@ class RMAPPO_JAX_Runner(MAPPO_JAX_Runner):
             jax.random.PRNGKey(0),
             self.config,
             self.env.observation_dim,
-            global_state_dim(self.env),
+            critic_input_dim(self.config, self.env),
             self.env.action_dim,
             getattr(self.env, "discrete", False),
             num_updates=1,
@@ -340,8 +365,10 @@ class RMAPPO_JAX_Runner(MAPPO_JAX_Runner):
         path = self.dirs["models"] / "models_finished.msgpack"
         if not path.exists():
             path = self.dirs["models"] / "models_checkpoint.msgpack"
+        template = self._params_tree(train_state)
         with open(path, "rb") as f:
-            params = from_bytes(self._params_tree(train_state), f.read())
+            params = from_bytes(template, f.read())
+        check_loaded_shapes(template, params, path)
         print(f"Params loaded from {path}")
 
         def restore(template: RMAPPOTrainState, saved: dict) -> RMAPPOTrainState:

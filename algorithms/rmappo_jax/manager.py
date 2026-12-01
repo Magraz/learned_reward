@@ -8,6 +8,9 @@ sampled from one independent Bernoulli per POI, applied to all rovers through
 sense changes. Under `manager_masks_reward` the mask also gates the reward
 during training (`env.step(state, actions, poi_mask)`): a hidden POI pays
 nothing and keeps its budget. Evaluation and `view()` stay ungated.
+Under `critic_sees_manager_mask` the rovers' critic reads the step's mask
+after the global state, V(s, mask) (`critic_input`); the manager's own critic
+reads the global state alone.
 
 It is trained alongside the rovers, from the same rollouts, on the team reward,
 with this stack's own PPO update (`mappo.ppo_update`): the manager is one
@@ -52,6 +55,32 @@ def validate_manager(config: RMAPPOConfig, env):
         raise NotImplementedError(
             "use_poi_manager with use_proper_time_limits is not implemented"
         )
+
+
+def critic_input_dim(config: RMAPPOConfig, env) -> int:
+    """Width of the rovers' critic input: the global state's, plus one column
+    per POI when the critic reads the manager's mask
+    (`critic_sees_manager_mask`)."""
+    extra = env.n_pois if config.critic_sees_manager_mask else 0
+    return global_state_dim(env) + extra
+
+
+def critic_input(config: RMAPPOConfig, global_state, poi_mask):
+    """The rovers' critic input `(B, critic_input_dim)`: the global state
+    `(B, gs_dim)`, followed under `critic_sees_manager_mask` by the manager's
+    mask of the step `(B, P)` as 0/1 floats, V(s, mask). The one definition
+    shared by collection, the rollout's bootstrap value and `view()`'s value
+    maps. Without the flag the global state is returned unchanged."""
+    if not config.critic_sees_manager_mask:
+        return global_state
+    if poi_mask is None:
+        raise ValueError(
+            "this critic reads the POI manager's mask (critic_sees_manager_mask): "
+            "pass the mask of the step"
+        )
+    return jnp.concatenate(
+        [global_state, jnp.asarray(poi_mask).astype(global_state.dtype)], axis=-1
+    )
 
 
 def init_manager(rng, config: RMAPPOConfig, env, num_updates: int) -> RMAPPOTrainState:

@@ -60,13 +60,33 @@ INK_2 = "#52514e"
 MUTED = "#898781"
 GRID = "#e1e0d9"
 AXIS = "#c3c2b7"
-SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
+SERIES = [
+    "#2a78d6",
+    "#eb6834",
+    "#1baf7a",
+    "#eda100",
+    "#e87ba4",
+    "#008300",
+    "#6250d6",
+    "#e34948",
+]
 # The reference palette's sequential blue ramp, steps 100, 150, ..., 700 (one
 # hue, light = near zero, dark = most), for continuous magnitudes such as the
 # share of steps the POI manager showed a POI. Index 7 is step 450 (#2a78d6).
 SEQUENTIAL_BLUE = [
-    "#cde2fb", "#b7d3f6", "#9ec5f4", "#86b6ef", "#6da7ec", "#5598e7", "#3987e5",
-    "#2a78d6", "#256abf", "#1c5cab", "#184f95", "#104281", "#0d366b",
+    "#cde2fb",
+    "#b7d3f6",
+    "#9ec5f4",
+    "#86b6ef",
+    "#6da7ec",
+    "#5598e7",
+    "#3987e5",
+    "#2a78d6",
+    "#256abf",
+    "#1c5cab",
+    "#184f95",
+    "#104281",
+    "#0d366b",
 ]
 
 # The reference palette's diverging pair, blue <-> red around its light grey
@@ -96,15 +116,31 @@ def _is_ordered(pois):
     return len(np.unique(np.asarray(pois.order))) > 1
 
 
-def draw_arena(ax, env, pois=None, depleted_at=None, coupling_inside=True, compact=False):
+def _number(x):
+    """A POI parameter for a label: up to 6 significant digits, and an integer
+    value keeps one decimal (5.0 -> "5.0", 0.25 -> "0.25")."""
+    text = f"{float(x):g}"
+    return text if "." in text or "e" in text else text + ".0"
+
+
+def poi_label(pois, k, ordered):
+    """POI ``k``'s one label: ``P<index>-V<value>-C<coupling>-R<rate>``, plus
+    ``-O<order>`` when the layout is ``ordered`` (more than one order).
+    For example P0-V5.0-C4-R0.25-O1."""
+    label = (
+        f"P{k}-V{_number(pois.value[k])}-C{int(pois.coupling[k])}\n"
+        f"R{_number(pois.rate[k])}"
+    )
+    return label + (f"-O{int(pois.order[k])}" if ordered else "")
+
+
+def draw_arena(ax, env, pois=None, depleted_at=None, compact=False):
     """Draw the arena and POIs on ``ax``.
 
     ``pois`` defaults to the env's initial POIs (reset key 0). ``depleted_at``
-    maps a POI index to the step it was used up; such POIs are drawn hollow.
-    ``coupling_inside`` writes the coupling large in the disc centre; set it
-    False when paths will be drawn on top (they end on the centre), which moves
-    the coupling into the label above the disc. A layout with more than one
-    consumption order adds each POI's order to that label.
+    maps a POI index to the step it was used up; such POIs are drawn hollow,
+    with their label greyed. Each POI gets one label above its disc,
+    ``poi_label``'s, and a ``+`` at its centre, where paths drawn on top end.
 
     ``compact`` is for small panels over a heatmap (the critic value maps):
     every disc is an outline (a used-up one dashed), so the heatmap shows
@@ -125,7 +161,9 @@ def draw_arena(ax, env, pois=None, depleted_at=None, coupling_inside=True, compa
     ax.set_yticks(np.arange(0, height + 1e-9, ticks))
     ax.grid(True, color=GRID, linewidth=0.6)
     ax.set_axisbelow(True)
-    ax.add_patch(Rectangle((0, 0), width, height, fill=False, edgecolor=AXIS, linewidth=1.2))
+    ax.add_patch(
+        Rectangle((0, 0), width, height, fill=False, edgecolor=AXIS, linewidth=1.2)
+    )
 
     position = np.asarray(pois.position)
     for k in range(position.shape[0]):
@@ -133,13 +171,33 @@ def draw_arena(ax, env, pois=None, depleted_at=None, coupling_inside=True, compa
         radius = float(pois.radius[k])
         used = k in depleted_at
         if compact:
-            ax.add_patch(Circle((x, y), radius, facecolor="none", edgecolor=INK,
-                                linewidth=1.0, linestyle="--" if used else "-",
-                                zorder=3))
-            ax.text(x, y + radius + 0.08, f"P{k}", ha="center", va="bottom",
-                    fontsize=7, color=INK, zorder=4,
-                    bbox=dict(boxstyle="round,pad=0.1", facecolor=SURFACE,
-                              edgecolor="none", alpha=0.8))
+            ax.add_patch(
+                Circle(
+                    (x, y),
+                    radius,
+                    facecolor="none",
+                    edgecolor=INK,
+                    linewidth=1.0,
+                    linestyle="--" if used else "-",
+                    zorder=3,
+                )
+            )
+            ax.text(
+                x,
+                y + radius + 0.08,
+                f"P{k}",
+                ha="center",
+                va="bottom",
+                fontsize=7,
+                color=INK,
+                zorder=4,
+                bbox=dict(
+                    boxstyle="round,pad=0.1",
+                    facecolor=SURFACE,
+                    edgecolor="none",
+                    alpha=0.8,
+                ),
+            )
             continue
         ax.add_patch(
             Circle(
@@ -151,25 +209,21 @@ def draw_arena(ax, env, pois=None, depleted_at=None, coupling_inside=True, compa
                 zorder=2,
             )
         )
-        coupling = int(pois.coupling[k])
-        if coupling_inside:
-            ax.text(x, y, str(coupling), ha="center", va="center", fontsize=13,
-                    fontweight="bold", color=MUTED if used else INK, zorder=4)
-            label = f"P{k}"
-        else:
-            ax.plot(x, y, "+", color=MUTED if used else INK_2, markersize=7, zorder=2)
-            label = f"P{k} · c={coupling}"
-        if ordered:
-            label += f" · order {int(pois.order[k])}"
-        ax.text(x, y + radius + 0.12, label, ha="center", va="bottom",
-                fontsize=8.5, color=INK_2, zorder=4)
-        detail = (
-            f"used at t={depleted_at[k]}"
-            if used
-            else f"v={float(pois.value[k]):g}, {float(pois.rate[k]):g}/step"
+        ax.plot(x, y, "+", color=MUTED if used else INK_2, markersize=7, zorder=2)
+        # A light box keeps the label readable where rover paths cross it.
+        ax.text(
+            x,
+            y + radius + 0.12,
+            poi_label(pois, k, ordered),
+            ha="center",
+            va="bottom",
+            fontsize=8,
+            color=MUTED if used else INK_2,
+            zorder=4,
+            bbox=dict(
+                boxstyle="round,pad=0.1", facecolor=SURFACE, edgecolor="none", alpha=0.8
+            ),
         )
-        ax.text(x, y - radius - 0.12, detail, ha="center", va="top",
-                fontsize=7.5, color=MUTED, zorder=4)
 
 
 def draw_sensing_radius(ax, env, pois=None):
@@ -194,16 +248,39 @@ def draw_sensing_radius(ax, env, pois=None):
     covers_arena = radius >= np.max(np.linalg.norm(corners - centre, axis=1))
     colour = SERIES[0]
 
-    ax.plot(*centre, "o", color=colour, markersize=6, markeredgecolor=SURFACE,
-            markeredgewidth=1.5, zorder=5)
+    ax.plot(
+        *centre,
+        "o",
+        color=colour,
+        markersize=6,
+        markeredgecolor=SURFACE,
+        markeredgewidth=1.5,
+        zorder=5,
+    )
     if covers_arena:
-        ax.text(centre[0], centre[1] - 0.25,
-                f"sensing radius {radius:.3g}\n(senses the whole arena)",
-                ha="center", va="top", fontsize=7.5, color=colour, zorder=5)
+        ax.text(
+            centre[0],
+            centre[1] - 0.25,
+            f"sensing radius {radius:.3g}\n(senses the whole arena)",
+            ha="center",
+            va="top",
+            fontsize=7.5,
+            color=colour,
+            zorder=5,
+        )
         return
 
-    ax.add_patch(Circle(centre, radius, facecolor=to_rgba(colour, 0.06),
-                        edgecolor=colour, linewidth=1.2, linestyle="--", zorder=3))
+    ax.add_patch(
+        Circle(
+            centre,
+            radius,
+            facecolor=to_rgba(colour, 0.06),
+            edgecolor=colour,
+            linewidth=1.2,
+            linestyle="--",
+            zorder=3,
+        )
+    )
     # Draw the radius along the direction that stays clearest of the POI discs.
     position = np.asarray(pois.position)
     poi_radius = np.asarray(pois.radius)
@@ -224,9 +301,16 @@ def draw_sensing_radius(ax, env, pois=None):
     normal = np.array([-direction[1], direction[0]])
     ha = "left" if normal[0] > 0.3 else "right" if normal[0] < -0.3 else "center"
     va = "bottom" if normal[1] > 0.3 else "top" if normal[1] < -0.3 else "center"
-    ax.text(*(middle + 0.12 * normal), f"sensing R = {radius:g}", ha=ha, va=va,
-            fontsize=7.5, color=colour, zorder=5,
-            bbox=dict(boxstyle="round,pad=0.15", facecolor=SURFACE, edgecolor="none"))
+    ax.text(
+        *(middle + 0.12 * normal),
+        f"sensing R = {radius:g}",
+        ha=ha,
+        va=va,
+        fontsize=7.5,
+        color=colour,
+        zorder=5,
+        bbox=dict(boxstyle="round,pad=0.15", facecolor=SURFACE, edgecolor="none"),
+    )
 
 
 def plot_arena(env, title=""):
@@ -239,16 +323,10 @@ def plot_arena(env, title=""):
     ax.set_title(
         f"{title}\n{env.n_agents} rovers · {env.n_pois} POIs · {env.max_steps} steps · "
         f"{width:g} x {height:g} arena · max return {total:g}",
-        fontsize=10, color=INK, loc="left",
+        fontsize=10,
+        color=INK,
+        loc="left",
     )
-    note = (
-        "Number = coupling (rovers needed inside the disc at once). "
-        "Grey disc = POI observation radius.\n"
-        "Blue = one rover's sensing radius, drawn at the spawn-region centre."
-    )
-    if _is_ordered(pois):
-        note += "\nOrder n = the POI pays only once every POI of a lower order is used up."
-    fig.text(0.02, 0.01, note, fontsize=7.5, color=MUTED)
     return fig
 
 
@@ -284,18 +362,22 @@ def _poi_rows(ax, active, pois, n_steps, colour, title, idle_label):
     n_pois = active.shape[1]
     for k in range(n_pois):
         row = n_pois - 1 - k
-        ax.broken_barh(_runs(active[:, k]), (row - 0.3, 0.6),
-                       facecolors=colour, edgecolor=SURFACE, linewidth=0)
+        ax.broken_barh(
+            _runs(active[:, k]),
+            (row - 0.3, 0.6),
+            facecolors=colour,
+            edgecolor=SURFACE,
+            linewidth=0,
+        )
         if not np.any(active[:, k]):
-            ax.text(0.01 * n_steps, row, idle_label, va="center",
-                    fontsize=7.5, color=MUTED)
+            ax.text(
+                0.01 * n_steps, row, idle_label, va="center", fontsize=7.5, color=MUTED
+            )
     ax.set_yticks(range(n_pois))
     ordered = _is_ordered(pois)
-    ax.set_yticklabels([
-        f"P{k} (c={int(pois.coupling[k])}"
-        + (f", order {int(pois.order[k])})" if ordered else ")")
-        for k in reversed(range(n_pois))
-    ])
+    ax.set_yticklabels(
+        [f"P{k} (c={int(pois.coupling[k])})" for k in reversed(range(n_pois))]
+    )
     ax.set_xlim(0, n_steps)
     ax.set_ylim(-0.7, n_pois - 0.3)
     ax.grid(True, axis="x", color=GRID, linewidth=0.6)
@@ -307,8 +389,14 @@ def _mark_used(ax, depleted_at, n_pois, n_steps):
     """Write "used" in each used-up POI's row of a ``_poi_rows`` panel, just
     after the step it was used up."""
     for k, step in depleted_at.items():
-        ax.text(step + 0.01 * n_steps, n_pois - 1 - k, "used", va="center",
-                fontsize=7.5, color=MUTED)
+        ax.text(
+            step + 0.01 * n_steps,
+            n_pois - 1 - k,
+            "used",
+            va="center",
+            fontsize=7.5,
+            color=MUTED,
+        )
 
 
 def plot_trajectory(env, traj, title=""):
@@ -329,7 +417,7 @@ def plot_trajectory(env, traj, title=""):
     fig = plt.figure(figsize=(13, 6.4), facecolor=SURFACE)
     grid = GridSpec(2, 2, figure=fig, width_ratios=[1.0, 1.1], hspace=0.45, wspace=0.18)
     ax_arena = fig.add_subplot(grid[:, 0])
-    draw_arena(ax_arena, env, pois, depleted_at, coupling_inside=False)
+    draw_arena(ax_arena, env, pois, depleted_at)
 
     # More rovers than categorical slots fold into one neutral colour.
     colours = SERIES if n_agents <= len(SERIES) else [INK_2] * n_agents
@@ -337,31 +425,74 @@ def plot_trajectory(env, traj, title=""):
     for i in range(n_agents):
         c = colours[i]
         path = positions[: length + 1, i]
-        ax_arena.plot(path[:, 0], path[:, 1], color=c, linewidth=1.5,
-                      solid_capstyle="round", solid_joinstyle="round", zorder=3)
-        ax_arena.plot(*path[0], "o", color=c, markersize=6,
-                      markeredgecolor=SURFACE, markeredgewidth=1.5, zorder=5)
+        ax_arena.plot(
+            path[:, 0],
+            path[:, 1],
+            color=c,
+            linewidth=1.5,
+            solid_capstyle="round",
+            solid_joinstyle="round",
+            zorder=3,
+        )
+        ax_arena.plot(
+            *path[0],
+            "o",
+            color=c,
+            markersize=6,
+            markeredgecolor=SURFACE,
+            markeredgewidth=1.5,
+            zorder=5,
+        )
         end, h = path[-1], headings[length, i]
         ax_arena.annotate(
-            "", xy=(end[0] + arrow * np.cos(h), end[1] + arrow * np.sin(h)), xytext=end,
-            arrowprops=dict(arrowstyle="-|>", color=c, linewidth=1.5, mutation_scale=12),
+            "",
+            xy=(end[0] + arrow * np.cos(h), end[1] + arrow * np.sin(h)),
+            xytext=end,
+            arrowprops=dict(
+                arrowstyle="-|>", color=c, linewidth=1.5, mutation_scale=12
+            ),
             zorder=5,
         )
     if n_agents <= len(SERIES):
-        handles = [Line2D([], [], color=colours[i], linewidth=2, label=f"R{i}")
-                   for i in range(n_agents)]
+        handles = [
+            Line2D([], [], color=colours[i], linewidth=2, label=f"R{i}")
+            for i in range(n_agents)
+        ]
     else:
         handles = [Line2D([], [], color=INK_2, linewidth=2, label=f"{n_agents} rovers")]
-    handles.append(Line2D([], [], linestyle="none", marker="o", color=INK_2,
-                          markersize=6, label="start"))
-    ax_arena.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, -0.05),
-                    ncol=min(len(handles), 7), frameon=False, fontsize=8,
-                    labelcolor=INK_2, handlelength=1.6)
+    handles.append(
+        Line2D(
+            [],
+            [],
+            linestyle="none",
+            marker="o",
+            color=INK_2,
+            markersize=6,
+            label="start",
+        )
+    )
+    ax_arena.legend(
+        handles=handles,
+        loc="upper center",
+        bbox_to_anchor=(0.5, -0.05),
+        ncol=min(len(handles), 7),
+        frameon=False,
+        fontsize=8,
+        labelcolor=INK_2,
+        handlelength=1.6,
+    )
 
     # When each POI paid: one row per POI, filled where its coupling was met.
     ax_pay = fig.add_subplot(grid[0, 1])
-    _poi_rows(ax_pay, payout > 0, pois, n_steps, INK_2,
-              "Steps where each POI paid (coupling met)", "never paid")
+    _poi_rows(
+        ax_pay,
+        payout > 0,
+        pois,
+        n_steps,
+        INK_2,
+        "Steps where each POI paid (coupling met)",
+        "never paid",
+    )
     _mark_used(ax_pay, depleted_at, remaining.shape[1], n_steps)
 
     # Cumulative team reward, against the most the episode could pay.
@@ -371,25 +502,44 @@ def plot_trajectory(env, traj, title=""):
     cumulative = np.concatenate([[0.0], np.cumsum(rewards)])[: length + 1]
     ax_ret.plot(np.arange(length + 1), cumulative, color=INK, linewidth=1.5)
     ax_ret.axhline(total, color=AXIS, linewidth=1.0)
-    ax_ret.text(0.01 * n_steps, total, f"every POI used = {total:g}", ha="left",
-                va="bottom", fontsize=7.5, color=MUTED)
+    ax_ret.text(
+        0.01 * n_steps,
+        total,
+        f"every POI used = {total:g}",
+        ha="left",
+        va="bottom",
+        fontsize=7.5,
+        color=MUTED,
+    )
     if length < n_steps:
         for ax in (ax_pay, ax_ret):
             ax.axvline(length, color=AXIS, linewidth=1.0)
         # Right of the line when there is room: the curve rises left of it.
         right = length < 0.7 * n_steps
-        ax_ret.text(length, 0.02 * total,
-                    f" episode ends t={length}" if right else f"episode ends t={length} ",
-                    ha="left" if right else "right", va="bottom", fontsize=7.5, color=MUTED)
+        ax_ret.text(
+            length,
+            0.02 * total,
+            f" episode ends t={length}" if right else f"episode ends t={length} ",
+            ha="left" if right else "right",
+            va="bottom",
+            fontsize=7.5,
+            color=MUTED,
+        )
     ax_ret.set_ylim(0, 1.12 * total)
     ax_ret.grid(True, axis="y", color=GRID, linewidth=0.6)
     ax_ret.set_axisbelow(True)
     ax_ret.set_xlabel("step", fontsize=8, color=MUTED)
     ax_ret.set_title("Cumulative team reward", fontsize=10, color=INK, loc="left")
 
+    # Centred over the two panel columns: from the arena's left edge to the
+    # right panels' right edge (figure coordinates).
+    centre = (ax_arena.get_position().x0 + ax_pay.get_position().x1) / 2
     fig.suptitle(
         f"{title}   return {float(np.sum(rewards)):.2f} of {total:g} in {length} steps",
-        x=0.02, ha="left", fontsize=11, color=INK,
+        x=centre,
+        ha="center",
+        fontsize=11,
+        color=INK,
     )
     return fig
 
@@ -427,60 +577,114 @@ def plot_poi_masks(env, traj, title=""):
     fig = plt.figure(figsize=(13, 6.4), facecolor=SURFACE)
     grid = GridSpec(2, 2, figure=fig, width_ratios=[1.0, 1.1], hspace=0.45, wspace=0.18)
     ax_arena = fig.add_subplot(grid[:, 0])
-    draw_arena(ax_arena, env, pois, depleted_at, coupling_inside=False)
+    draw_arena(ax_arena, env, pois, depleted_at)
     cmap = LinearSegmentedColormap.from_list("poi_shown", SEQUENTIAL_BLUE)
     norm = Normalize(0.0, 1.0)
     position = np.asarray(pois.position)
     for k in range(n_pois):
         x, y = position[k]
         # Above draw_arena's disc (zorder 2), below its labels (zorder 4).
-        ax_arena.add_patch(Circle((x, y), float(pois.radius[k]),
-                                  facecolor=cmap(norm(share[k])), edgecolor=INK_2,
-                                  linewidth=1.2, zorder=3))
-        ax_arena.text(x, y, f"{share[k]:.0%}", ha="center", va="center",
-                      fontsize=8.5, color=INK, zorder=5,
-                      bbox=dict(boxstyle="round,pad=0.15", facecolor=SURFACE,
-                                edgecolor="none"))
-    bar = fig.colorbar(ScalarMappable(norm=norm, cmap=cmap), ax=ax_arena,
-                       orientation="horizontal", fraction=0.04, pad=0.06)
+        ax_arena.add_patch(
+            Circle(
+                (x, y),
+                float(pois.radius[k]),
+                facecolor=cmap(norm(share[k])),
+                edgecolor=INK_2,
+                linewidth=1.2,
+                zorder=3,
+            )
+        )
+        ax_arena.text(
+            x,
+            y,
+            f"{share[k]:.0%}",
+            ha="center",
+            va="center",
+            fontsize=8.5,
+            color=INK,
+            zorder=5,
+            bbox=dict(boxstyle="round,pad=0.15", facecolor=SURFACE, edgecolor="none"),
+        )
+    bar = fig.colorbar(
+        ScalarMappable(norm=norm, cmap=cmap),
+        ax=ax_arena,
+        orientation="horizontal",
+        fraction=0.04,
+        pad=0.06,
+    )
     bar.outline.set_visible(False)
     bar.set_ticks([0, 0.25, 0.5, 0.75, 1.0])
     bar.set_ticklabels(["0%", "25%", "50%", "75%", "100%"])
     bar.ax.tick_params(colors=MUTED, labelsize=8, length=0)
-    bar.set_label("share of the episode's steps the manager showed the POI",
-                  fontsize=8, color=INK_2)
+    bar.set_label(
+        "share of the episode's steps the manager showed the POI",
+        fontsize=8,
+        color=INK_2,
+    )
 
     # One row per POI: where the manager showed it, then where it paid.
     ax_shown = fig.add_subplot(grid[0, 1])
-    _poi_rows(ax_shown, masks, pois, n_steps, SEQUENTIAL_BLUE[7],
-              "Steps where the manager showed each POI (| = used up)", "never shown")
+    _poi_rows(
+        ax_shown,
+        masks,
+        pois,
+        n_steps,
+        SEQUENTIAL_BLUE[7],
+        "Steps where the manager showed each POI (| = used up)",
+        "never shown",
+    )
     for k, step in depleted_at.items():
         row = n_pois - 1 - k
-        ax_shown.plot([step, step], [row - 0.42, row + 0.42], color=INK,
-                      linewidth=1.5, solid_capstyle="butt", zorder=4)
+        ax_shown.plot(
+            [step, step],
+            [row - 0.42, row + 0.42],
+            color=INK,
+            linewidth=1.5,
+            solid_capstyle="butt",
+            zorder=4,
+        )
     ax_pay = fig.add_subplot(grid[1, 1], sharex=ax_shown)
     payout = remaining[:-1] - remaining[1:]  # (T, P)
-    _poi_rows(ax_pay, payout > 0, pois, n_steps, INK_2,
-              "Steps where each POI paid (coupling met)", "never paid")
+    _poi_rows(
+        ax_pay,
+        payout > 0,
+        pois,
+        n_steps,
+        INK_2,
+        "Steps where each POI paid (coupling met)",
+        "never paid",
+    )
     _mark_used(ax_pay, depleted_at, n_pois, n_steps)
     ax_pay.set_xlabel("step", fontsize=8, color=MUTED)
     if length < n_steps:
         for ax in (ax_shown, ax_pay):
             ax.axvline(length, color=AXIS, linewidth=1.0)
-        ax_pay.text(length, -0.65, f" episode ends t={length}", ha="left",
-                    va="bottom", fontsize=7.5, color=MUTED)
+        ax_pay.text(
+            length,
+            -0.65,
+            f" episode ends t={length}",
+            ha="left",
+            va="bottom",
+            fontsize=7.5,
+            color=MUTED,
+        )
 
     total = float(np.sum(pois.value))
     fig.suptitle(
         f"{title}   return {float(np.sum(rewards)):.2f} of {total:g} in {length} steps",
-        x=0.02, ha="left", fontsize=11, color=INK,
+        x=0.02,
+        ha="left",
+        fontsize=11,
+        color=INK,
     )
     fig.text(
-        0.02, 0.01,
+        0.02,
+        0.01,
         "Shown = the POI manager's own mask (deterministic: shown when its logit "
         "is >= 0). A POI the environment hides (locked or used up, in _hidden "
         "groups) is not sensed even when shown.",
-        fontsize=7.5, color=MUTED,
+        fontsize=7.5,
+        color=MUTED,
     )
     return fig
 
@@ -504,7 +708,9 @@ def _spread_labels(ys, gap):
     placed = np.asarray(ys, np.float64)[order].copy()
     for i in range(1, len(placed)):
         placed[i] = max(placed[i], placed[i - 1] + gap)
-    placed -= (placed.mean() - np.mean(ys)) if len(placed) > 1 and np.ptp(ys) < gap else 0.0
+    placed -= (
+        (placed.mean() - np.mean(ys)) if len(placed) > 1 and np.ptp(ys) < gap else 0.0
+    )
     out = np.empty_like(placed)
     out[order] = placed
     return out
@@ -513,28 +719,51 @@ def _spread_labels(ys, gap):
 def _colormap(name, colours):
     """A colormap from a palette ramp, NaN drawn transparent (blank cells show
     the arena underneath)."""
-    return LinearSegmentedColormap.from_list(name, colours).with_extremes(bad=(0, 0, 0, 0))
+    return LinearSegmentedColormap.from_list(name, colours).with_extremes(
+        bad=(0, 0, 0, 0)
+    )
 
 
 def _heatmap(ax, env, grid, cmap, norm):
     """``grid (ny, nx)`` over the whole arena, row 0 at the bottom, above the
     arena's grid lines (zorder 0.5) and below its POI outlines (zorder 3)."""
     width, height = env.world_size
-    return ax.imshow(grid, extent=(0, width, 0, height), origin="lower", cmap=cmap,
-                     norm=norm, interpolation="nearest", zorder=1)
+    return ax.imshow(
+        grid,
+        extent=(0, width, 0, height),
+        origin="lower",
+        cmap=cmap,
+        norm=norm,
+        interpolation="nearest",
+        zorder=1,
+    )
 
 
 def _colourbar(fig, axes, cmap, norm, label, orientation="vertical", **kwargs):
-    bar = fig.colorbar(ScalarMappable(norm=norm, cmap=cmap), ax=axes,
-                       orientation=orientation, **kwargs)
+    bar = fig.colorbar(
+        ScalarMappable(norm=norm, cmap=cmap), ax=axes, orientation=orientation, **kwargs
+    )
     bar.outline.set_visible(False)
     bar.ax.tick_params(colors=MUTED, labelsize=7.5, length=0)
     bar.set_label(label, fontsize=8, color=INK_2)
     return bar
 
 
-def plot_value_slices(env, traj, phases, slices, xs, ys, values, returns, *,
-                      gamma, n_headings, recurrent, title=""):
+def plot_value_slices(
+    env,
+    traj,
+    phases,
+    slices,
+    xs,
+    ys,
+    values,
+    returns,
+    *,
+    gamma,
+    n_headings,
+    recurrent,
+    title="",
+):
     """The critic's value over the arena at a few steps of one episode.
 
     One panel per phase (``value_map.phase_steps``): the critic's value with
@@ -559,48 +788,89 @@ def plot_value_slices(env, traj, phases, slices, xs, ys, values, returns, *,
     fig_width = max(13.0, 3.3 * n_panels + 1.5)
     panel_height = _panel_width(fig_width, n_panels) * _aspect(env)
     strip_height = 1.45
-    fig = plt.figure(figsize=(fig_width, panel_height + strip_height + 2.2),
-                     facecolor=SURFACE)
-    grid = GridSpec(2, n_panels, figure=fig, height_ratios=[panel_height, strip_height],
-                    hspace=0.42, wspace=0.12, top=0.86)
+    fig = plt.figure(
+        figsize=(fig_width, panel_height + strip_height + 2.2), facecolor=SURFACE
+    )
+    grid = GridSpec(
+        2,
+        n_panels,
+        figure=fig,
+        height_ratios=[panel_height, strip_height],
+        hspace=0.42,
+        wspace=0.12,
+        top=0.86,
+    )
     axes = []
     for i, ((t, label), value_grid) in enumerate(zip(phases, slices)):
         ax = fig.add_subplot(grid[0, i])
         axes.append(ax)
         _heatmap(ax, env, value_grid, cmap, norm)
         used = _depleted_at(remaining[: t + 1]) if t > 0 else {}
-        draw_arena(ax, env, jax.tree.map(lambda x: x[t], traj.states.pois), used,
-                   compact=True)
-        ax.plot(centre[: t + 1, 0], centre[: t + 1, 1], color=INK, linewidth=1.0,
-                alpha=0.6, solid_capstyle="round", zorder=4)
+        draw_arena(
+            ax, env, jax.tree.map(lambda x: x[t], traj.states.pois), used, compact=True
+        )
+        ax.plot(
+            centre[: t + 1, 0],
+            centre[: t + 1, 1],
+            color=INK,
+            linewidth=1.0,
+            alpha=0.6,
+            solid_capstyle="round",
+            zorder=4,
+        )
         for r in range(n_agents):
-            ax.plot(*positions[t, r], "o", color=colours[r], markersize=5,
-                    markeredgecolor=SURFACE, markeredgewidth=1.2, zorder=5)
+            ax.plot(
+                *positions[t, r],
+                "o",
+                color=colours[r],
+                markersize=5,
+                markeredgecolor=SURFACE,
+                markeredgewidth=1.2,
+                zorder=5,
+            )
         if i:
             ax.tick_params(labelleft=False)
         heading = f"t = {t}" + (f" · {label}" if label else "")
         ax.set_title(
             f"{heading}\nV {values[t]:.2f} · realized G {returns[t]:.2f}\n"
             f"map {np.nanmin(value_grid):.2f} to {np.nanmax(value_grid):.2f}",
-            fontsize=9, color=INK, loc="left",
+            fontsize=9,
+            color=INK,
+            loc="left",
         )
-    _colourbar(fig, axes, cmap, norm,
-               "critic value V (discounted return, reward units)",
-               fraction=0.012, pad=0.01)
+    _colourbar(
+        fig,
+        axes,
+        cmap,
+        norm,
+        "critic value V (discounted return, reward units)",
+        fraction=0.012,
+        pad=0.01,
+    )
 
     # Along the real path: what the critic predicted against what came.
     ax = fig.add_subplot(grid[1, :])
     _style_axes(ax)
     steps = np.arange(n_steps)
-    ax.plot(steps, values[:n_steps], color=SERIES[0], linewidth=2, label="critic value V")
-    ax.plot(steps, returns[:n_steps], color=SERIES[1], linewidth=2,
-            label="realized discounted return-to-go G")
-    ends = _spread_labels([values[n_steps - 1], returns[n_steps - 1]],
-                          gap=0.08 * max(np.ptp(np.concatenate([values[:n_steps],
-                                                                returns[:n_steps]])), 1e-6))
+    ax.plot(
+        steps, values[:n_steps], color=SERIES[0], linewidth=2, label="critic value V"
+    )
+    ax.plot(
+        steps,
+        returns[:n_steps],
+        color=SERIES[1],
+        linewidth=2,
+        label="realized discounted return-to-go G",
+    )
+    ends = _spread_labels(
+        [values[n_steps - 1], returns[n_steps - 1]],
+        gap=0.08
+        * max(np.ptp(np.concatenate([values[:n_steps], returns[:n_steps]])), 1e-6),
+    )
     for name, y in zip(("V", "G"), ends):
-        ax.text(n_steps - 1 + 0.01 * n_steps, y, name, va="center", fontsize=8,
-                color=INK_2)
+        ax.text(
+            n_steps - 1 + 0.01 * n_steps, y, name, va="center", fontsize=8, color=INK_2
+        )
     for t, _ in phases:
         ax.axvline(t, color=AXIS, linewidth=1.0, zorder=0)
     ax.set_xlim(0, max(n_steps - 1, 1) * 1.04)
@@ -611,7 +881,9 @@ def plot_value_slices(env, traj, phases, slices, xs, ys, values, returns, *,
     ax.legend(loc="upper right", frameon=False, fontsize=8, labelcolor=INK_2, ncol=2)
 
     team = "the rover" if n_agents == 1 else "the whole team, moved as a block,"
-    memory = ", and the critic's GRU memory as carried into that step" if recurrent else ""
+    memory = (
+        ", and the critic's GRU memory as carried into that step" if recurrent else ""
+    )
     heading = (
         f"Mean over {n_headings} headings, the team turning as a block."
         if n_headings > 1
@@ -626,11 +898,14 @@ def plot_value_slices(env, traj, phases, slices, xs, ys, values, returns, *,
         "on visited states."
     )
     if recurrent:
-        note += (" Its memory still holds the real history, so a far cell is a "
-                 "teleported team.")
+        note += (
+            " Its memory still holds the real history, so a far cell is a "
+            "teleported team."
+        )
     fig.text(0.02, 0.005, note, fontsize=7.5, color=MUTED, va="bottom")
-    fig.suptitle(f"{title}   critic value maps", x=0.02, ha="left", fontsize=11,
-                 color=INK)
+    fig.suptitle(
+        f"{title}   critic value maps", x=0.02, ha="left", fontsize=11, color=INK
+    )
     return fig
 
 
@@ -654,18 +929,40 @@ def plot_value_visitation(env, maps, n_episodes, n_states, *, gamma, title=""):
     visit_norm = LogNorm(1.0, max(2.0, float(np.nanmax(maps.visits))))
 
     panels = [
-        (maps.mean_value, value_cmap, value_norm, "Critic value V",
-         "mean critic value V"),
-        (maps.mean_return, value_cmap, value_norm, "Realized return-to-go G",
-         "mean realized discounted return-to-go G"),
-        (error, _colormap("critic_error", DIVERGING), error_norm,
-         "Critic error V - G", "V - G (red: critic too high, blue: too low)"),
-        (visits, _colormap("visits", SEQUENTIAL_ORANGE), visit_norm,
-         "Visits", "visited states per cell (log scale)"),
+        (
+            maps.mean_value,
+            value_cmap,
+            value_norm,
+            "Critic value V",
+            "mean critic value V",
+        ),
+        (
+            maps.mean_return,
+            value_cmap,
+            value_norm,
+            "Realized return-to-go G",
+            "mean realized discounted return-to-go G",
+        ),
+        (
+            error,
+            _colormap("critic_error", DIVERGING),
+            error_norm,
+            "Critic error V - G",
+            "V - G (red: critic too high, blue: too low)",
+        ),
+        (
+            visits,
+            _colormap("visits", SEQUENTIAL_ORANGE),
+            visit_norm,
+            "Visits",
+            "visited states per cell (log scale)",
+        ),
     ]
     fig_width = 16.5
-    fig = plt.figure(figsize=(fig_width, _panel_width(fig_width, 4) * _aspect(env) + 1.5),
-                     facecolor=SURFACE)
+    fig = plt.figure(
+        figsize=(fig_width, _panel_width(fig_width, 4) * _aspect(env) + 1.5),
+        facecolor=SURFACE,
+    )
     grid = GridSpec(1, 4, figure=fig, wspace=0.12, top=0.86, bottom=0.2)
     for i, (data, cmap, norm, name, label) in enumerate(panels):
         ax = fig.add_subplot(grid[0, i])
@@ -674,11 +971,20 @@ def plot_value_visitation(env, maps, n_episodes, n_states, *, gamma, title=""):
         if i:
             ax.tick_params(labelleft=False)
         ax.set_title(name, fontsize=10, color=INK, loc="left")
-        _colourbar(fig, ax, cmap, norm, label, orientation="horizontal",
-                   fraction=0.05, pad=0.08)
+        _colourbar(
+            fig,
+            ax,
+            cmap,
+            norm,
+            label,
+            orientation="horizontal",
+            fraction=0.05,
+            pad=0.08,
+        )
 
     fig.text(
-        0.02, 0.005,
+        0.02,
+        0.005,
         f"{n_episodes} episodes with sampled actions, as in training ({n_states} "
         "states). Each state is binned by the team centre; cells with fewer than "
         f"{maps.min_visits} states are blank. V = the critic's value at the visited "
@@ -686,10 +992,17 @@ def plot_value_visitation(env, maps, n_episodes, n_states, *, gamma, title=""):
         f"(gamma = {gamma:g}).\nThe values mix every phase of the episode, so read "
         "them together with the per-episode value maps. POIs are drawn at their "
         "start; none is shown used up.",
-        fontsize=7.5, color=MUTED, va="bottom",
+        fontsize=7.5,
+        color=MUTED,
+        va="bottom",
     )
-    fig.suptitle(f"{title}   critic value where the team goes", x=0.02, ha="left",
-                 fontsize=11, color=INK)
+    fig.suptitle(
+        f"{title}   critic value where the team goes",
+        x=0.02,
+        ha="left",
+        fontsize=11,
+        color=INK,
+    )
     return fig
 
 
@@ -704,19 +1017,34 @@ def save_figure(fig, path):
 def main(argv=None):
     matplotlib.use("Agg")
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--variants", nargs="*", default=None,
-                        help="rover env groups (default: every conf/env/rover_*.yaml)")
+    parser.add_argument(
+        "--variants",
+        nargs="*",
+        default=None,
+        help="rover env groups (default: every conf/env/rover_*.yaml)",
+    )
     parser.add_argument("--seeds", nargs="+", type=int, default=[0])
-    parser.add_argument("--policies", nargs="+", choices=sorted(POLICIES),
-                        default=["random", "scripted"])
-    parser.add_argument("--out-dir", type=Path, default=REPO_ROOT / "plotting" / "rover")
-    parser.add_argument("--no-trajectories", action="store_true",
-                        help="only write the arena images")
+    parser.add_argument(
+        "--policies",
+        nargs="+",
+        choices=sorted(POLICIES),
+        default=["random", "scripted"],
+    )
+    parser.add_argument(
+        "--out-dir", type=Path, default=REPO_ROOT / "plotting" / "rover"
+    )
+    parser.add_argument(
+        "--no-trajectories", action="store_true", help="only write the arena images"
+    )
     args = parser.parse_args(argv)
 
     for variant in args.variants or list_variants():
         env = load_rover_env(variant)
-        print(save_figure(plot_arena(env, variant), args.out_dir / "arenas" / f"{variant}.png"))
+        print(
+            save_figure(
+                plot_arena(env, variant), args.out_dir / "arenas" / f"{variant}.png"
+            )
+        )
         if args.no_trajectories:
             continue
         for name in args.policies:
@@ -724,7 +1052,9 @@ def main(argv=None):
             run = jax.jit(lambda key: rollout(env, policy, key))
             for seed in args.seeds:
                 traj = run(jax.random.PRNGKey(seed))
-                fig = plot_trajectory(env, traj, f"{variant} · {name} policy · seed {seed}")
+                fig = plot_trajectory(
+                    env, traj, f"{variant} · {name} policy · seed {seed}"
+                )
                 out = args.out_dir / "trajectories" / f"{variant}_{name}_seed{seed}.png"
                 print(save_figure(fig, out))
 

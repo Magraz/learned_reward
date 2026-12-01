@@ -69,13 +69,14 @@ renders; `mappo_jax` with `model=mlp` trains and renders.
   `rover_2poi_c2` → `rover_4a_2poi_c2`, `rover_2poi_c8` → `rover_16a_2poi_c8`,
   `rover_4poi_c1234` → `rover_4a_4poi_c1234`, `rover_6poi_c3_ring` →
   `rover_6a_6poi_c3`, `rover_6poi_c8-4-4-8-4-4` → `rover_16a_6poi_c844844`; the
-  `_diffrew` groups were deleted. Still on the old names: `conf/config.yaml`'s
-  default env (so a bare `uv run python train.py` fails), the tests (30 fail
-  with `Could not find 'env/rover_2poi_c2'` and the like, found 2026-11-03),
+  `_diffrew` groups were deleted. `conf/config.yaml`'s default env and the
+  tests in `algorithms/tests/` were moved to the new names on 2026-12-01
+  (before, a bare `uv run python train.py` failed, and so did the tests that
+  loaded an old name, 30 when found on 2026-11-03). Still on the old names:
   docstrings, the launch lists in
   `train_batches.sh` and `scripts/hpc/experiment_batch*.sh`, and the variant
-  names in this file. The base group's `rate` is now 0.1 (was 0.05), so tests
-  timing a variant's depletion need new numbers once they run again.
+  names in this file. The base group's `rate` is now 0.1 (was 0.05); the
+  tests that time a variant's depletion pass at that rate (2026-12-01).
   Renamed again on 2026-11-03 (uncommitted): `_ord<levels>` → `_ord` (e.g.
   `rover_4a_2poi_c2_ord01` → `rover_4a_2poi_c2_ord`) and `_implicit012` →
   `_implicit`. `ROUTE_PLANS`, `scripted_steps.py` and the route tests were
@@ -216,9 +217,9 @@ or `evaluate()`.
   30 seeds). Any other id uses the first seed (118). Use a non-numeric id
   (e.g. `trial_id=smoke`) for smoke runs.
 - `conf/config.yaml`: the defaults list (`algorithm: rmappo_jax`,
-  `env: rover_2poi_c2`, `model: rmappo`, `seeds: standard`, `_self_`) and the
-  top-level `device` (`cpu`), `trial_id`, `view`, `checkpoint`, `evaluate`,
-  `debug` and `n_jobs`. The defaults must stay a runnable combination: the
+  `env: rover_4a_2poi_c2`, `model: rmappo`, `seeds: standard`, `_self_`) and the
+  top-level `device` (`cpu`), `trial_id`, `view`, `view_dir` (see JAX MAPPO's
+  `view=true`), `checkpoint`, `evaluate`, `debug` and `n_jobs`. The defaults must stay a runnable combination: the
   rover tests compose this file too. Group order sets precedence (later wins):
   the algorithm supplies the base `params` / `model_params`, the env group may
   override `params`, the model group overrides `model_params`, and the seeds
@@ -238,13 +239,16 @@ or `evaluate()`.
     `env.reward.mode: difference_rewards`), and `conf/model/rmappo_manager.yaml`
     (`rmappo` plus the POI manager, see the rmappo_jax section), and
     `conf/model/rmappo_manager_masks_reward.yaml` (`rmappo_manager` plus
-    `manager_masks_reward`, same section). Each stack rejects the other's groups with a `TypeError`
-    before any results directory is created;
+    `manager_masks_reward`, same section), and their `_critic_mask` twins
+    `conf/model/rmappo_manager_critic_mask.yaml` and
+    `conf/model/rmappo_manager_masks_reward_critic_mask.yaml` (plus
+    `critic_sees_manager_mask`, same section). Each stack rejects the other's
+    groups with a `TypeError` before any results directory is created;
   - `conf/seeds/standard.yaml`;
   - `conf/hydra/launcher/joblib_auto.yaml`.
 - Run, and sweep (add `hydra/launcher=joblib_auto` for local parallelism):
   ```
-  uv run python train.py                                   # rmappo_jax, rover_2poi_c2, rmappo
+  uv run python train.py                                   # rmappo_jax, rover_4a_2poi_c2, rmappo
   uv run python train.py algorithm=mappo_jax model=mlp trial_id=0
   uv run python train.py -m env=rover_4poi_c1234 model=rmappo,mappo_mlp trial_id=0,1,2
   ```
@@ -450,7 +454,10 @@ mean over trials at each exact `total_steps`. Both reward figures use them.
   repository.
 - **Trajectory montages (`plotting/plot_learned_trajectories.py`, added
   2026-11-09).** Tiles the `trajectory_seed<k>.png` figures that `view=true`
-  (or `scripts/view_results.sh`) left in each run's `logs/rover/`. It writes
+  (or `scripts/view_results.sh`) left in
+  `plotting/rover/learned_trajectories/<batch>/<experiment>/<trial>/`
+  (`train.py`'s `view_dir`; in each run's `logs/rover/` before 2026-11-30,
+  where the old figures still are and are no longer read). It writes
   one figure per experiment, trial and episode, with one panel per batch of
   `multi_batches`, in that order, in the reward grid's layout
   (`multi_batches_n_columns` columns; its `grid_shape` mirrors the notebook's
@@ -464,8 +471,11 @@ mean over trials at each exact `total_steps`. Both reward figures use them.
   - Flags: `--experiments`, `--trials` (default: config trials with at least
     one figure on disk), `--episodes` (default `1 2 3`), `--columns`
     (overrides `multi_batches_n_columns`),
-    `--out-dir` (default `plotting/rover/learned_trajectories/`, git-ignored
+    `--figures-dir` (where to read the figures, default
+    `plotting/rover/learned_trajectories/`), `--out-dir` (default
+    `plotting/rover/tiled_learned_trajectories/` since 2026-11-30, git-ignored
     like every PNG) and `--dpi` (220).
+  - The stale check still compares with the saved model under `base_path`.
   - A run without the figure gets an empty "no figure" panel. A figure older
     than its run's saved model is flagged in its panel title, because it
     shows an earlier policy.
@@ -572,6 +582,8 @@ is the rover domain.
   reload and `view()`. An env may publish `global_state(state)` +
   `global_state_dim`; otherwise it is the concatenation of observations (rover:
   `16 * n_agents`). Both runners print `centralized input: gs_dim=...` at launch.
+  `rmappo_jax`'s `critic_sees_manager_mask` appends the POI manager's mask to
+  it (see that section).
 - **Optional env hooks**, decided at trace time so an env without them takes
   the plain path. Rover has none.
   - `avail_actions(state)`: legal-action masks. Fetched from the pre-step state
@@ -596,9 +608,20 @@ is the rover domain.
   log point and at finish, so re-running with a larger `n_total_steps` extends
   a finished run. `evaluate=true` prints the mean evaluation return, and with
   a base env also `Mean eval episode return, POI order removed`.
+  - **Shape check on load (added 2026-11-30).**
+    `flax.serialization.from_bytes` restores every array with its saved shape
+    and never compares it to the template's (checked 2026-11-30). Every
+    loader of both stacks therefore calls `run.check_loaded_shapes(template,
+    loaded, path)`. It raises `... does not fit this config's networks`,
+    naming up to three mismatched arrays.
+    - Without it, a file trained under a shape-changing setting would load
+      and fail later inside the network, or `evaluate=true` would succeed
+      with the wrong critic. Such settings: `critic_sees_manager_mask`, the
+      number of agents or POIs, `global_state`.
 - **`view=true`** is implemented for rover only (`_view_rover`; any other env
-  raises `NotImplementedError`). It writes `logs/rover/arena.png`
-  (`plot_arena`) and three `trajectory_seed<k>.png` (`plot_trajectory`) for
+  raises `NotImplementedError`). Its figures go to `view_dir` (below). It
+  writes `arena.png` (`plot_arena`) and three `trajectory_seed<k>.png`
+  (`plot_trajectory`) for
   seeds `rng_seed + 1..3`. Episodes run through
   `rover.rollout.rollout_view_policy`, a host loop that resets the policy each
   episode and stops at termination or truncation. `README.md` has the command.
@@ -607,6 +630,18 @@ is the rover domain.
   `<path> (shown: P0 94%, ...)` (see the manager section). That line
   deliberately avoids `(return`, which `scripts/view_results.sh` parses.
   Every run also gets the critic value maps (next bullet).
+  - **Where (`view_dir`, added 2026-11-30).** A top-level key of
+    `conf/config.yaml`, default `plotting/rover/learned_trajectories`.
+    `train.py` resolves a relative path from the repository root and appends
+    `<env group>/<model group>/<trial_id>/`. It passes the result through
+    `_dispatch(view_dir=...)` to `runner.view(out_dir)` →
+    `_view_rover(out_dir=...)`.
+    - `view_dir=null` restores the old place, the trial's `logs/rover/`.
+      That is also the default of `view()` / `_view_rover()` called directly,
+      so the tests never write into the repository.
+    - Each run gets its own directory, because every run names its figures
+      alike (`trajectory_seed<k>.png`, ...).
+    - Figures written before 2026-11-30 stay in each run's `logs/rover/`.
 - **Critic value maps (`environments/rover/value_map.py`, added 2026-11-20).**
   `view=true` draws what the trained critic predicts over the arena.
   - The critic's value is a function of the whole state, not of a position:
@@ -657,6 +692,17 @@ is the rover domain.
       `values_at`, `team_slice` and `visited`.
     - It takes `value_fn(states, h, mask)` from the runner hook `_view_critic`
       (see Subclass hooks), so it imports nothing from `algorithms/`.
+    - When a trajectory recorded POI masks (the manager's), the probe passes
+      them as `value_fn(..., poi_mask=(B, P))`. Without masks the keyword is
+      left out.
+      - Along the path each state gets the mask chosen at it. The state
+        after the last step reuses the last mask; training never queries
+        that state.
+      - A slice holds its step's mask fixed (`value_map.mask_at`, passed to
+        `team_slice(..., poi_mask=)`), as it holds the budgets and the
+        hidden state.
+      - Only a critic that reads the mask (`critic_sees_manager_mask`) uses
+        it; every other critic ignores it.
   - **Measured.** 6.5 s wall for a whole `view=true` on the CPU
     (`rover_1a_3poi_c1_implicit012_ord_hidden`, `rmappo`), every figure
     included.
@@ -703,14 +749,20 @@ is the rover domain.
   - `DEVICE=cpu|gpu` (default `cpu`, about 5 s and 1.4 GB of RAM per run);
   - `ALGORITHM`: overrides the stack, which is otherwise read from the model
     group (`use_recurrent_policy` means `rmappo_jax`, anything else
-    `mappo_jax`), because the results path does not record it;
+    `mappo_jax`), because the results path does not record it. Since
+    2026-11-30 the whole inheritance chain (`config_chain model <group>`) is
+    searched. Before, only the group's own yaml was, so
+    `rmappo_manager_masks_reward` (which inherits the key) was sent to
+    `mappo_jax`;
   - `DRY_RUN=1`: list the runs only.
 
   The terminal gets one line per run (the three episode returns) and a
   summary. Per-run logs and `summary.tsv` go to
-  `logs/view_results/<timestamp>/`. A run is skipped when it has no saved
+  `logs/view_results/<timestamp>/`. The figures go to
+  `plotting/rover/learned_trajectories/<env>/<model>/<TRIAL>/` (`view_dir`),
+  replacing a previous render of the same run. A run is skipped when it has no saved
   model or its config group is missing. It is flagged (and still rendered)
-  when its env yaml, a yaml that env inherits, or its model yaml is newer than
+  when its env yaml, its model yaml, or a yaml either inherits is newer than
   its saved model, because `view` builds the env from the current yaml. The
   script exits 1 if any run failed. 96 runs take about 100 s at 4 in parallel
   (measured 2026-11-05: 14 runs in 15 s).
@@ -732,7 +784,10 @@ is the rover domain.
     `rmappo_jax.mappo.denormalize_values`, the function training's advantages
     and time-limit bootstrap also use.
   - `_view_critic(train_state)` composes it with the critic input built from
-    env states by `global_state_fn` (shared, in the base class).
+    env states by `global_state_fn` (shared, in the base class). That input
+    passes through `_critic_input(global_state, poi_mask)`: identity in the
+    base class, `manager.critic_input` in `rmappo_jax` (see
+    `critic_sees_manager_mask`).
 
   Also in `trainer.py`: `restart_done_envs` and
   `make_eval_fn(env, n_episodes, EvalPolicy(init, act))`. `train()` treats the
@@ -908,6 +963,74 @@ uv run python train.py algorithm=rmappo_jax env=rover_2a_3poi_c2_implicit_gs mod
     `test_rover_env.py` covers a masked POI paying no one and keeping its
     budget, the lock it keeps on later POIs, and an all-true mask equalling
     no mask over a jitted episode.
+- **The rovers' critic reads the mask (`params.critic_sees_manager_mask`,
+  added 2026-11-30; model groups `rmappo_manager_critic_mask` and
+  `rmappo_manager_masks_reward_critic_mask`).**
+  - Without it, only the rovers' actor sees the mask. Their critic reads the
+    unmasked global state, so V(s) averages over the manager's draws. The
+    randomness of each draw then goes into the rovers' advantage,
+    r + γV(s′) − V(s), as noise: the rovers get credit or blame for what
+    the coin flip did. It is larger under `manager_masks_reward`, where the
+    draw changes the reward itself.
+  - With it, the critic is V(s, mask). Its input is the global state
+    followed by the step's mask as one 0/1 column per POI, width
+    `global_state_dim + n_pois` (`2A + 3P + P`; 16 on
+    `rover_2a_3poi_c2_implicit_gs`).
+    - The mask is drawn before the rovers act, so it is a valid baseline for
+      them.
+    - The manager's own critic still reads the global state alone.
+  - **One definition:** `manager.critic_input(config, global_state,
+    poi_mask)` and `manager.critic_input_dim(config, env)`, used by
+    collection, the bootstrap value, the checkpoint reload and `view()`.
+    - Collection stores this input as the rovers' `Transition.global_state`.
+      The PPO update reads it from there unchanged.
+    - The manager's transition keeps the plain global state.
+  - **Bootstrap value at the end of a rollout:** the manager has not chosen
+    that state's mask yet (the next rollout draws it). `collect_fn` draws one
+    from the current manager with `fold_in(rng, 2)`.
+    - The draw is an unbiased one-sample estimate of E_mask[V(s_T, mask)].
+    - `fold_in` does not advance the key, so the rovers' actions, the
+      manager's masks and the carried key equal those of a run without the
+      flag (tested).
+    - Inside the rollout, GAE (generalized advantage estimation) uses the
+      stored V(s_{t+1}, m_{t+1}), computed with the mask actually drawn.
+  - **Expected effect** (not yet measured): once the manager is nearly
+    deterministic, the mask is a function of s and adds no information. Any
+    gain should show early in training and under `manager_masks_reward`.
+  - **Config, resume and launch.**
+    - It requires `use_poi_manager` (`trainer.validate` raises otherwise).
+      With the flag off, collection traces the code it did before.
+    - It is not in `run.META_FIELDS`, for the reason given above. It changes
+      the critic's input width, so the load shape check (see JAX MAPPO,
+      Outputs) refuses a file trained under the other value, in both
+      directions.
+    - The launch prints `critic sees mask: on (critic input <gs_dim> + <P>)`
+      or `off` on the `poi_manager=on` line.
+  - **`view()`:** the value maps give the critic the recorded masks (see the
+    value maps' Code bullet). Calling it without masks raises.
+  - **Smoke-verified 2026-11-30** (CPU, `rover_2a_3poi_c2_implicit_gs`, both
+    model groups): trains 2 updates, resumes a third with
+    `checkpoint=true`, evaluates and renders every figure. No training
+    result.
+  - **Tests** (`test_poi_manager.py`, 10 cases plus the key test and the
+    load test):
+    - the critic's input layer is `gs_dim + P` wide with the flag and
+      `gs_dim` without it;
+    - the stored critic input is the manager's global state followed by its
+      mask;
+    - the stored values are the critic's on that input;
+    - the bootstrap value reads the manager's mask;
+    - one state with two masks gets two values;
+    - updates and evaluation stay finite, under both model types and with
+      and without `manager_masks_reward`;
+    - the flag without the manager raises;
+    - the key chains are unchanged;
+    - both loaders refuse the other width, in both directions.
+
+    `test_value_map.py`: the probe equals a host loop on `concat(gs,
+    recorded mask)`; another mask changes the values (negative control); a
+    slice at the team centre holding the step's mask equals the path's
+    value; no masks raises; and `view()` writes every figure.
 - **Order within a step** (`trainer._env_step`): global state from the true
   state → the manager samples a mask → the rovers' observation is rebuilt
   under it → the rovers act on that observation, which is what `Transition.obs`
@@ -950,7 +1073,7 @@ uv run python train.py algorithm=rmappo_jax env=rover_2a_3poi_c2_implicit_gs mod
   - `rollout_view_policy` records each step's mask in
     `Trajectory.poi_masks` `(T, P)`.
   - Besides the usual figures, each episode gets
-    `logs/rover/manager_masks_seed<k>.png` (`visualize.plot_poi_masks`).
+    `manager_masks_seed<k>.png` in `view_dir` (`visualize.plot_poi_masks`).
     - Left: the arena without rovers, each POI's radius disc filled by its
       **share of steps shown**: the steps on which the mask showed it divided
       by the episode's steps. It is drawn on the reference palette's
@@ -1041,7 +1164,7 @@ group was renamed to `rover_4a_2poi_c2` on 2026-11-19) checks that
 `rollout_view_policy` + `RecurrentViewPolicy` reproduce an independent
 functional rollout (both model types), reset the GRU between episodes, stop
 at early termination, and record no POI masks.
-`algorithms/tests/test_value_map.py` (27 tests, CPU, untrained networks)
+`algorithms/tests/test_value_map.py` (30 tests, CPU, untrained networks)
 covers the critic value maps:
 - `CriticProbe.along` equals an independent host loop through the critic's
   apply function, with ValueNorm undone and a per-rover head averaged. It is
@@ -1061,6 +1184,8 @@ covers the critic value maps:
 - `view()` end to end writes both figures: `rmappo_jax` on three groups ×
   both model types, the POI manager (whose sampled masks differ from its most
   likely ones), and `mappo_jax`.
+- A critic that reads the POI mask (`critic_sees_manager_mask`, 3 tests):
+  see that bullet in the manager section.
 
 **Smoke-verified 2026-10-27** on `rover_2poi_c2` (`trial_id=smoke`): train,
 resume and evaluate; eval 2.00 of 2 by 128k steps; 0.02 s collection / 0.09 s
@@ -1121,6 +1246,34 @@ A pure-JAX, physics-free 2D multi-rover world. Rovers steer; points of interest
     The last three families are for n = 1, 2, 4, 6. The 16 grid `_gs` groups
     have 16 POIs and also support `model=rmappo_manager`, whose Bernoulli
     head has one output per POI.
+  - **More rovers than the coupling needs (48 groups, 2026-12-01).** The
+    `_gs` and `_hidden_gs` groups of eight source groups with 1 to 3 more
+    rovers and every coupling kept. The name changes only the rover count,
+    except for `rover_2a_3poi_c2_implicit` (last bullet):
+    - 1-rover sources (coupling 1), 2, 3 and 4 rovers:
+      `rover_1a_3poi_c1_implicit012`, `rover_1a_4poi_c1_implicit_20x20`,
+      `rover_1a_6poi_c1_implicit_26x26` and `rover_1a_16poi_c1_grid`;
+    - 2-rover sources (coupling 2), 3, 4 and 5 rovers:
+      `rover_2a_3poi_c2_implicit`, `rover_2a_4poi_c2_implicit_20x20`,
+      `rover_2a_6poi_c2_implicit_26x26` and `rover_2a_16poi_c2_grid`.
+    - Each file inherits its source with the same suffix (e.g.
+      `rover_3a_4poi_c1_implicit_20x20_hidden_gs` inherits
+      `rover_1a_4poi_c1_implicit_20x20_hidden_gs`) and sets only `n_agents`.
+      Checked: each composes to its source's full config plus `n_agents`.
+      No base, `_ord` or `_hidden` group exists with the larger teams.
+    - What changes: `n // coupling` POIs can pay at once. Only the 3-rover
+      coupling-2 groups still work one POI at a time; everywhere else teams
+      can split. The implicit families' design (one POI paying at a time
+      leaves one visiting order that uses every POI up) then no longer
+      binds. The `_hidden_gs` groups still reveal one POI at a time, in
+      order, so a second team cannot sense its POI until the earlier ones
+      are used up. It still pays if a rover reaches it.
+    - `rover_2a_3poi_c2_implicit`'s larger teams are named
+      `rover_{3,4,5}a_3poi_c2_implicit012_{gs,hidden_gs}` (the author's
+      choice), as its 1-rover version is `rover_1a_3poi_c1_implicit012`.
+      Without the `012`, `rover_3a_3poi_c2_implicit` would read like
+      `rover_3a_3poi_c3_implicit`, a different layout.
+    - Plans: see `ROUTE_PLANS` below (`MORE_ROVER_FAMILIES`).
   - `view=true` writes the arena and trajectory PNGs (see JAX MAPPO).
   - **Smoke result (2026-10-27, 128k steps = 20 updates):** `rmappo` reached
     deterministic eval 2.00 of 2.00 (0.01 untrained, 1.81 at update 10).
@@ -1414,8 +1567,8 @@ A pure-JAX, physics-free 2D multi-rover world. Rovers steer; points of interest
       evaluates on `rover_4a_2poi_c2_ord01` (now `rover_4a_2poi_c2_ord`) with
       the flag on. Every variant builds with the flag off and on, observations
       stay in [0, 1], and POIs are hidden only in the 5 `_ord` variants.
-  - The figures add `order n` to each POI's label when a layout has more than
-    one order.
+  - The figures add `-O<order>` to each POI's label when a layout has more
+    than one order (see Figures).
 - **Pluggable components** (`components.py`): `BaseRoverEnv(n_agents, pois,
   observation=None, reward=None, ...)` takes any
   - `POIModel`: `init(key, env)`; `step(pois, rovers, t)` (identity by default,
@@ -1549,6 +1702,24 @@ A pure-JAX, physics-free 2D multi-rover world. Rovers steer; points of interest
   `conf/env/rover_*.yaml` has a plan (all 89 on 2026-11-11), that every plan
   names a current group, and run every plan, so a new, renamed or deleted
   group must bring its plan along.
+  - **More-rover groups (2026-12-01).** `policies.MORE_ROVER_FAMILIES` maps
+    each source family to its source's rover count, and
+    `policies.MORE_ROVER_NAMES` maps a source family to the family name of
+    its larger teams where the two differ (`3poi_c2_implicit` →
+    `3poi_c2_implicit012`). Every `_gs` / `_hidden_gs` group with the larger
+    team gets `(source route, n)`: the whole team on the source's route
+    together.
+    - These plans are keyed by the groups themselves, because their plan
+      parent (e.g. `rover_3a_4poi_c1_implicit_20x20`) has no conf file.
+    - The grid return floor (15.0) is keyed by that parent name too.
+    - Over 1000 seeds (`scripted_steps`, `_gs` groups):
+      - every implicit group uses every POI up on every seed, by step 93-96
+        (3 POIs), 135-138 (20×20) or 198-201 (26×26), no later than its
+        source;
+      - the grid groups return 15.50-16.75 (mean 16.16-16.40) of 48, the
+        1-rover route's.
+    - Split teams were not searched. On the grid they would collect more,
+      so these plans' returns are not the maximum there.
   - The plans added on 2026-11-06 (the `rover_3a_3poi_c3_implicit` family,
     `rover_2a_3poi_c2_implicit_ord`, `rover_6a_3poi_c3_implicit_ord`) and the
     rewritten `rover_6a_6poi_c3_ord` came from an exhaustive search: the
@@ -1827,13 +1998,27 @@ A pure-JAX, physics-free 2D multi-rover world. Rovers steer; points of interest
   group. `TRAJECTORIES=1` adds the trajectory figures; any further arguments
   are passed through. The Python script writes
   - `plotting/rover/arenas/<variant>.png` for every `conf/env/rover_*.yaml`:
-    the arena, each POI's radius disc with its coupling inside and value / rate
-    below, and one rover's sensing radius at the spawn-region centre
+    the arena, each POI's radius disc with a `+` at its centre and one label
+    above it, and one rover's sensing radius at the spawn-region centre
     (`draw_sensing_radius`; with global sensing only a centre dot and a "senses
     the whole arena" label). This is also `view()`'s `arena.png`;
   - `plotting/rover/trajectories/<variant>_<policy>_seed<k>.png`: rover paths
     (start dot, arrow at the final heading), used-up POIs hollow with their
-    depletion step, payout steps, cumulative team reward.
+    label greyed, payout steps (a "used" mark at the step each POI ran out),
+    cumulative team reward.
+
+  **POI label (`visualize.poi_label`, since 2026-11-30)**: the only text on a
+  POI in `draw_arena`, `P<index>-V<value>-C<coupling>-R<rate>`, plus
+  `-O<order>` when the layout has more than one order, e.g.
+  `P0-V5.0-C4-R0.25-O1`. P is the index (the author's choice over the order,
+  which is 0 on every POI of an unordered layout), so it matches the payout
+  rows, the value maps' `P<k>` and the route plans. An integer value or rate
+  keeps one decimal. It sits on a light box so paths do not hide it. It
+  replaced the coupling written inside the disc, the `P<k> · c= · order`
+  label and the value / rate (or "used at t=") line below the disc. The
+  value maps' compact panels keep their short `P<k>`, and the payout rows
+  keep `P<k> (c=<coupling>, order <n>)`. On the 16-POI grids the labels of
+  P5 and P6 overlap the "senses the whole arena" note.
 
   Rover colours follow the categorical order; above 8 rovers all paths share
   one neutral colour. POIs are neutral ink.
@@ -1863,7 +2048,16 @@ A pure-JAX, physics-free 2D multi-rover world. Rovers steer; points of interest
 - **Checks:** `uv run pytest algorithms/tests/test_rover_env.py -q` (211 tests
   with the 56 `_gs` groups and the 2 mask-figure tests, CPU; on 2026-11-16, 22
   fail on stale variant names (19 `rover_2poi_c2`, 3 `rover_4poi_c1234`), see
-  Loose ends; every route-plan test passes, the 56 `_gs` ones included).
+  Loose ends; every route-plan test passes, the 56 `_gs` ones included. One
+  fewer since 2026-11-30: `test_figures_label_each_poi_order_only_in_an_ordered_layout`
+  now uses `rover_4a_2poi_c2` and passes. It fails again on 2026-12-01:
+  the uncommitted `visualize.poi_label` breaks the line before the rate
+  (`P0-V1.0-C2\nR0.1`), which the test does not expect. The 48 more-rover
+  groups added that day pass every test that runs them. Also on 2026-12-01
+  the tests on old names were moved to `rover_4a_2poi_c2` and
+  `rover_4a_4poi_c1234` and pass. The whole of `algorithms/tests` then gave
+  361 passed and 3 failed in 7.7 min: this label test and the two
+  `test_reward_base.py` cases below).
   `algorithms/tests/test_reward_base.py` (12 tests, CPU; since commit
   `c065da8` (2026-11-17) the two `_hidden` cases of
   `test_the_base_config_builds_the_unordered_group` fail. The base env keeps

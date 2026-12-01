@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Render the trained policy (train.py view=true) of one trial of every
 # experiment on disk: every experiments/results/<env group>/<model group>/<TRIAL>.
-# Each run writes, inside that trial's directory, logs/rover/arena.png and
-# logs/rover/trajectory_seed<k>.png (3 deterministic episodes, seeds = the
-# trial's seed + 1..3), replacing what an earlier view left there.
+# Each run writes its figures to
+# plotting/rover/learned_trajectories/<env group>/<model group>/<TRIAL>/
+# (train.py's `view_dir`): arena.png, trajectory_seed<k>.png (3 deterministic
+# episodes, seeds = the trial's seed + 1..3), the critic value maps and, with
+# the POI manager, manager_masks_seed<k>.png, replacing what an earlier view
+# left there. plotting/plot_learned_trajectories.py tiles them.
 #
 #   bash scripts/view_results.sh                       # trial 0 of everything
 #   bash scripts/view_results.sh rover_4a_2poi_c2 ...  # only these env groups
@@ -74,23 +77,30 @@ record() {
     printf '%-8s %s  %s\n' "$1" "$2" "$3"
 }
 
-# The yaml of env group $1 and, recursively, every env group in its defaults
-# list (the variants inherit their parent group that way).
-env_config_chain() {
-    local file="${CONF_DIR}/env/$1.yaml" parent
+# config_chain <group> <name>: the yaml of config group <group>/<name> (env or
+# model) and, recursively, every group of the same kind in its defaults list
+# (the variants inherit their parent group that way, e.g.
+# rmappo_manager_masks_reward inherits rmappo_manager).
+config_chain() {
+    local group=$1 file="${CONF_DIR}/$1/$2.yaml" parent
     [[ -f $file ]] || return 0
     echo "$file"
     for parent in $(awk '/^defaults:/ {d = 1; next}
                          d && /^[^ \t#]/ {exit}
                          d && $1 == "-" && $2 != "_self_" {print $2}' "$file"); do
-        env_config_chain "$parent"
+        config_chain "$group" "$parent"
     done
 }
 
+# The stack of model group $1: rmappo_jax when it or a group it inherits sets
+# use_recurrent_policy (before 2026-11-30 only its own yaml was read, so
+# rmappo_manager_masks_reward was sent to mappo_jax).
 algorithm_for() {
+    local chain
+    chain=$(config_chain model "$1")
     if [[ -n $ALGORITHM ]]; then
         echo "$ALGORITHM"
-    elif grep -q 'use_recurrent_policy' "${CONF_DIR}/model/$1.yaml"; then
+    elif [[ -n $chain ]] && grep -q 'use_recurrent_policy' $chain; then
         echo rmappo_jax
     else
         echo mappo_jax
@@ -120,7 +130,7 @@ view_one() {
 
     local algorithm f newer=()
     algorithm=$(algorithm_for "$model_group")
-    for f in $(env_config_chain "$env_group") "${CONF_DIR}/model/${model_group}.yaml"; do
+    for f in $(config_chain env "$env_group") $(config_chain model "$model_group"); do
         [[ $f -nt $model_file ]] && newer+=("${f#"${CONF_DIR}"/}")
     done
     if (( ${#newer[@]} > 0 )); then
@@ -144,7 +154,7 @@ view_one() {
 }
 
 export TRIAL ALGORITHM DRY_RUN RESULTS_DIR CONF_DIR REPO_DIR LOG_DIR
-export -f record env_config_chain algorithm_for view_one check_conf_groups
+export -f record config_chain algorithm_for view_one check_conf_groups
 
 # Every <env group>/<model group> with this trial on disk, optionally only the
 # env groups named on the command line.
@@ -185,4 +195,4 @@ if (( n_failed > 0 )); then
     awk -F'\t' '$1 == "failed" {print "  " $2 "  " $3}' "$summary" | sort
     exit 1
 fi
-[[ $DRY_RUN == 1 ]] || echo "figures: experiments/results/<env>/<model>/${TRIAL}/logs/rover/"
+[[ $DRY_RUN == 1 ]] || echo "figures: plotting/rover/learned_trajectories/<env>/<model>/${TRIAL}/"

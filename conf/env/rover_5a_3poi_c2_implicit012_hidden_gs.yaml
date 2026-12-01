@@ -1,0 +1,20 @@
+# @package _global_
+# rover_2a_3poi_c2_implicit_hidden_gs with 5 rovers instead of 2; every coupling stays 2.
+# Named "implicit012" like rover_1a_3poi_c1_implicit012, the same layout with
+# one rover: rover_3a_3poi_c3_implicit is a different layout.
+# Up to 2 POIs can pay at once (teams of 2), where the source
+# team works one at a time.
+# So the source's timing argument (one POI paying at a time, which leaves
+# only one visiting order that uses every POI up) no longer binds.
+# Hidden POIs are still revealed one at a time, in order: a second team
+# cannot sense its POI until the earlier ones are used up (it pays if found).
+# Everything else is the source's: arena, spawn box, POIs, values, max_steps,
+# hiding and the global state, now 19 values (5 rovers, 3 POIs).
+# Scripted plan (policies.ROUTE_PLANS): the whole team on the 2-rover
+# route together.
+defaults:
+  - rover_2a_3poi_c2_implicit_hidden_gs
+  - _self_
+
+env:
+  n_agents: 5

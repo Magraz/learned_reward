@@ -4,9 +4,9 @@
 # Pure-JAX, physics-free 2D world (environments/rover). Trains with the JAX
 # stacks only (`algorithm=mappo_jax` or `rmappo_jax`; the default `mappo` cannot
 # build it). Outside training, build it with
-# environments.rover.config.load_rover_env("rover_2poi_c2").
+# environments.rover.config.load_rover_env("rover_4a_2poi_c2").
 #
-# Other rover_* variants inherit this file (`defaults: [rover_2poi_c2, _self_]`)
+# Other rover_* variants inherit this file (`defaults: [rover_4a_2poi_c2, _self_]`)
 # and override only what differs; a `pois.entries` override replaces the list.
 # Every key below is checked by make_rover_env, so a typo raises.
 env:

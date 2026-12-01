@@ -1,0 +1,16 @@
+# @package _global_
+# rover_1a_6poi_c1_implicit_26x26_gs with 3 rovers instead of 1; every coupling stays 1.
+# Up to 3 POIs can pay at once (teams of 1), where the source
+# team works one at a time.
+# So the source's timing argument (one POI paying at a time, which leaves
+# only one visiting order that uses every POI up) no longer binds.
+# Everything else is the source's: arena, spawn box, POIs, values, max_steps,
+# and the global state, now 24 values (3 rovers, 6 POIs).
+# Scripted plan (policies.ROUTE_PLANS): the whole team on the 1-rover
+# route together.
+defaults:
+  - rover_1a_6poi_c1_implicit_26x26_gs
+  - _self_
+
+env:
+  n_agents: 3

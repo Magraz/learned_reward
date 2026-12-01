@@ -1,7 +1,8 @@
 """Tile the trained-policy trajectory figures in the order of `multi_batches`.
 
 `train.py ... view=true` (or `scripts/view_results.sh`) writes, for each run,
-`<base_path>/<batch>/<experiment>/<trial>/logs/rover/trajectory_seed<k>.png`:
+`<figures-dir>/<batch>/<experiment>/<trial>/trajectory_seed<k>.png` (default
+figures-dir `plotting/rover/learned_trajectories`, train.py's `view_dir`):
 three deterministic episodes, at seeds = the trial's seed + 1, 2, 3.
 
 This script reads `plotting/config.yaml` (`base_path`, `multi_batches`,
@@ -18,9 +19,9 @@ shared seed list.
     uv run python plotting/plot_learned_trajectories.py --experiments rmappo --trials 0 --episodes 1
 
 Output: `<out-dir>/<experiment>_trial<t>_episode<k>.png` (default out-dir
-`plotting/rover/learned_trajectories`). A run without the figure gets an empty
-panel; a figure older than its run's saved model is flagged, because it shows
-an earlier policy (re-run `view=true` on that run).
+`plotting/rover/tiled_learned_trajectories`). A run without the figure gets an
+empty panel; a figure older than its run's saved model (under `base_path`) is
+flagged, because it shows an earlier policy (re-run `view=true` on that run).
 """
 
 import argparse
@@ -62,7 +63,14 @@ def parse_args():
         help="default: the config's multi_batches_n_columns, else ceil(sqrt(number of batches))",
     )
     parser.add_argument(
-        "--out-dir", type=Path, default=PLOTTING_DIR / "rover" / "learned_trajectories"
+        "--figures-dir",
+        type=Path,
+        default=PLOTTING_DIR / "rover" / "learned_trajectories",
+        help="where view=true saved each run's figures, as <batch>/<experiment>/<trial>/ "
+        "(train.py's view_dir; default plotting/rover/learned_trajectories)",
+    )
+    parser.add_argument(
+        "--out-dir", type=Path, default=PLOTTING_DIR / "rover" / "tiled_learned_trajectories"
     )
     parser.add_argument(
         "--dpi", type=int, default=220, help="220 keeps each panel near its native width"
@@ -74,10 +82,11 @@ def run_dir(base_path, batch, experiment, trial):
     return Path(base_path) / batch / experiment / str(trial)
 
 
-def trajectory_figures(run):
-    """The run's trajectory PNGs as [(seed, path)], in seed order."""
+def trajectory_figures(figure_dir):
+    """The trajectory PNGs in one run's figure directory as [(seed, path)], in
+    seed order."""
     figures = []
-    for path in (run / "logs" / "rover").glob("trajectory_seed*.png"):
+    for path in figure_dir.glob("trajectory_seed*.png"):
         match = TRAJECTORY_PATTERN.search(path.name)
         if match:
             figures.append((int(match.group(1)), path))
@@ -160,7 +169,10 @@ def main():
     for experiment in experiments:
         for trial in trials:
             runs = [run_dir(base_path, b, experiment, trial) for b in batches]
-            figures = [trajectory_figures(run) for run in runs]
+            figures = [
+                trajectory_figures(run_dir(args.figures_dir, b, experiment, trial))
+                for b in batches
+            ]
             if not any(figures):
                 if args.trials:
                     print(f"skipped {experiment} trial {trial}: no figures")
@@ -176,7 +188,7 @@ def main():
                     model = saved_model(run)
                     is_stale = model is not None and path.stat().st_mtime < model.stat().st_mtime
                     if is_stale:
-                        stale.append(str(path.relative_to(base_path)))
+                        stale.append(str(path.relative_to(args.figures_dir)))
                     panels.append((seed, path, is_stale))
                 seeds = sorted({p[0] for p in panels if p})
                 seed_text = (
@@ -204,8 +216,8 @@ def main():
             print(f"  {item}")
     if not written:
         raise SystemExit(
-            "no trajectory figures found; render them first with "
-            "scripts/view_results.sh"
+            f"no trajectory figures found in {args.figures_dir}; render them "
+            "first with scripts/view_results.sh"
         )
     print(f"{len(written)} figures in {args.out_dir}")
 

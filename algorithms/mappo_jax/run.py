@@ -40,6 +40,35 @@ def set_seeds(seed: int):
     np.random.seed(seed)
 
 
+def check_loaded_shapes(template, loaded, path):
+    """Raise when an array restored from `path` differs in shape from its
+    template.
+
+    `flax.serialization.from_bytes` restores every array with the shape it
+    was saved with and never compares it to the template's. A file trained
+    under a setting that changes a network's shape (e.g. `rmappo_jax`'s
+    `critic_sees_manager_mask`, which widens the critic's input) would
+    otherwise load silently and fail later inside the network.
+    """
+    expected, _ = jax.tree_util.tree_flatten_with_path(template)
+    restored = jax.tree_util.tree_leaves(loaded)
+    mismatched = [
+        f"{jax.tree_util.keystr(key)}: saved {np.shape(got)}, "
+        f"this config {np.shape(want)}"
+        for (key, want), got in zip(expected, restored)
+        if np.shape(want) != np.shape(got)
+    ]
+    if mismatched:
+        raise ValueError(
+            f"{path} does not fit this config's networks "
+            f"({len(mismatched)} arrays differ in shape, e.g. "
+            f"{'; '.join(mismatched[:3])}). It was trained under another "
+            "model or env setting that changes a shape (such as "
+            "critic_sees_manager_mask, the number of agents or POIs, or "
+            "global_state): use the settings that trained it."
+        )
+
+
 class StatelessViewPolicy:
     """`view()`'s policy for a feedforward actor.
 
@@ -303,19 +332,29 @@ class MAPPO_JAX_Runner:
         """`(value_fn, initial_hidden)` for the critic value maps
         (`environments.rover.value_map.CriticProbe`).
 
-        `value_fn(states, h, mask (B,)) -> (values (B, n_outputs), h)` reads a
-        batch of `B` env states: their critic input is rebuilt through
-        `global_state_fn`, the definition training uses (the concatenated
-        observations of `env.observe`, or the env's global state), then
-        evaluated by `_critic_apply`."""
+        `value_fn(states, h, mask (B,), poi_mask=None) -> (values (B,
+        n_outputs), h)` reads a batch of `B` env states: their critic input is
+        rebuilt through `global_state_fn`, the definition training uses (the
+        concatenated observations of `env.observe`, or the env's global
+        state), completed by `_critic_input` with the POI manager's recorded
+        mask `poi_mask (B, P)` when the critic reads it, then evaluated by
+        `_critic_apply`."""
         apply, initial_hidden = self._critic_apply(train_state)
         global_state = global_state_fn(self.env)
         v_observe = jax.vmap(self.env.observe)
 
-        def value_fn(states, h, mask):
-            return apply(global_state(v_observe(states), states), h, mask)
+        def value_fn(states, h, mask, poi_mask=None):
+            gs = global_state(v_observe(states), states)
+            return apply(self._critic_input(gs, poi_mask), h, mask)
 
         return value_fn, initial_hidden
+
+    def _critic_input(self, global_state, poi_mask):
+        """The critic's input from the global state and the POI manager's
+        mask of the step (`None` without a manager). This stack's critic
+        reads the global state alone; `rmappo_jax` overrides it for its
+        `critic_sees_manager_mask`."""
+        return global_state
 
     def train(self):
         from algorithms.mappo_jax.stats_tracker import TrainingStatsTracker
@@ -504,6 +543,7 @@ class MAPPO_JAX_Runner:
         }
         with open(path, "rb") as f:
             loaded = from_bytes(target, f.read())
+        check_loaded_shapes(target, loaded, path)
         print(f"Train state loaded from {path}")
         return (
             RunnerState(
@@ -538,6 +578,7 @@ class MAPPO_JAX_Runner:
         }
         with open(path, "rb") as f:
             params_dict = from_bytes(target, f.read())
+        check_loaded_shapes(target, params_dict, path)
         print(f"Params loaded from {path}")
         return train_state._replace(
             actor_ts=train_state.actor_ts.replace(params=params_dict["actor"]),
@@ -550,8 +591,9 @@ class MAPPO_JAX_Runner:
 
     # ------------------------------------------------------------------ view / eval
 
-    def view(self):
-        """Render deterministic episodes with the trained policy.
+    def view(self, out_dir=None):
+        """Render deterministic episodes with the trained policy into
+        `out_dir` (None: this trial's `logs/rover/`).
 
         Only the rover domain has a renderer (`_view_rover`): arena and
         trajectory figures. A new environment needs its own branch here.
@@ -559,14 +601,17 @@ class MAPPO_JAX_Runner:
         from environments.rover.base import BaseRoverEnv
 
         if isinstance(self.env, BaseRoverEnv):
-            return self._view_rover()
+            return self._view_rover(out_dir=out_dir)
         raise NotImplementedError(
             f"view() has no renderer for {type(self.env).__name__}"
         )
 
-    def _view_rover(self, n_episodes: int = 3, n_visitation_episodes: int = 64):
-        """Save arena, trained-policy trajectory and critic value PNGs in this
-        trial's logs.
+    def _view_rover(
+        self, n_episodes: int = 3, n_visitation_episodes: int = 64, out_dir=None
+    ):
+        """Save arena, trained-policy trajectory and critic value PNGs in
+        `out_dir` (None: this trial's `logs/rover/`; `train.py` passes its
+        `view_dir`).
 
         When the policy records POI masks (the `rmappo_jax` POI manager), each
         episode also gets `manager_masks_seed<k>.png` (`plot_poi_masks`). Each
@@ -584,6 +629,7 @@ class MAPPO_JAX_Runner:
             CriticProbe,
             discounted_return_to_go,
             grid_axes,
+            mask_at,
             phase_steps,
             state_at,
             visitation_maps,
@@ -603,7 +649,7 @@ class MAPPO_JAX_Runner:
         probe = CriticProbe(self.env, *self._view_critic(train_state))
         gamma = float(self.config.gamma)
         xs, ys = grid_axes(self.env, SLICE_CELLS)
-        out = self.dirs["logs"] / "rover"
+        out = Path(out_dir) if out_dir is not None else self.dirs["logs"] / "rover"
         label = f"{self.trial_dir.parent.name} · trial {self.trial_id}"
         paths = [save_figure(plot_arena(self.env, label), out / "arena.png")]
         print(paths[0])
@@ -633,9 +679,12 @@ class MAPPO_JAX_Runner:
             values, hidden = probe.along(traj)
             returns = discounted_return_to_go(traj.rewards, gamma)
             phases = phase_steps(traj)
+            # Each slice holds the step's recorded POI mask fixed (when the
+            # policy records one), like its budgets and the critic's memory.
             slices = [
                 probe.team_slice(
-                    state_at(traj, t), jax.tree.map(lambda x: x[t], hidden), xs, ys
+                    state_at(traj, t), jax.tree.map(lambda x: x[t], hidden), xs, ys,
+                    poi_mask=mask_at(traj, t),
                 )
                 for t, _ in phases
             ]

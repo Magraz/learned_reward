@@ -1,0 +1,13 @@
+# @package _global_
+# rmappo_manager plus the rovers' critic reading the manager's mask of the
+# step (`params.critic_sees_manager_mask`): V(s, mask), its input the global
+# state followed by one 0/1 column per POI. The mask is drawn before the
+# rovers act, so the draw no longer adds noise to their advantages. The
+# manager's own critic still reads the global state alone.
+# Needs an env group with `env.global_state: true`, as rmappo_manager does.
+defaults:
+  - rmappo_manager
+  - _self_
+
+params:
+  critic_sees_manager_mask: true

@@ -80,6 +80,14 @@ class Params:
     # ungated (the mask hides only from the observation there). Needs
     # use_poi_manager. Not in run.META_FIELDS, so a resume does not check it.
     manager_masks_reward: bool = False
+    # Not on-policy's: the rovers' critic also reads the manager's mask of the
+    # step, V(s, mask), its input the global state followed by the P mask
+    # bits. The mask is drawn before the rovers act, so it is a valid baseline
+    # for them, and the draw no longer adds noise to their advantages. The
+    # manager's own critic is unchanged. Needs use_poi_manager. It changes the
+    # critic's input width, so a resume under the other value fails the load's
+    # shape check (it is not in run.META_FIELDS either).
+    critic_sees_manager_mask: bool = False
 
 
 @dataclass
@@ -141,6 +149,7 @@ class RMAPPOConfig:
     use_poi_manager: bool = False
     manager_init_bias: float = 3.0
     manager_masks_reward: bool = False
+    critic_sees_manager_mask: bool = False
     use_recurrent_policy: bool = True
     hidden_size: int = 64
     layer_N: int = 1
@@ -202,6 +211,7 @@ def make_config(params: Params, model_params: Model_Params, n_envs: int):
         use_poi_manager=params.use_poi_manager,
         manager_init_bias=params.manager_init_bias,
         manager_masks_reward=params.manager_masks_reward,
+        critic_sees_manager_mask=params.critic_sees_manager_mask,
         **dataclasses.asdict(model_params),
     )
 
@@ -216,7 +226,9 @@ class Transition(NamedTuple):
     """
 
     obs: jax.Array  # (n_envs, n_agents, obs_dim)
-    global_state: jax.Array  # (n_envs, global_state_dim)
+    # (n_envs, critic input width): the rovers' critic input, the global state
+    # (plus the manager's mask under critic_sees_manager_mask)
+    global_state: jax.Array
     # GRU hidden states the step started from, BEFORE `mask` is applied:
     # `actor_h` (n_envs, n_agents, recurrent_N, hidden_size), `critic_h`
     # (n_envs, recurrent_N, hidden_size) as the critic runs once per env; a

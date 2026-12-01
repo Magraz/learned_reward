@@ -75,9 +75,15 @@ def _build_dispatch_args(cfg, choices):
     # batch_dir keeps the legacy shape (experiments/yamls/<batch>) so runners can
     # resolve combined_affinities checkpoints via batch_dir.parents[1]/results.
     batch_dir = Path("experiments") / "yamls" / batch
-    results_dir = (
-        Path(__file__).resolve().parent / "experiments" / "results" / batch / name
-    )
+    repo_root = Path(__file__).resolve().parent
+    results_dir = repo_root / "experiments" / "results" / batch / name
+    trial_id = str(c["trial_id"])
+
+    # view=true's figures: <view_dir>/<batch>/<name>/<trial_id>/, a relative
+    # view_dir taken from the repository root; None = the run's logs/rover/.
+    view_dir = c["view_dir"]
+    if view_dir is not None:
+        view_dir = repo_root / view_dir / batch / name / trial_id
 
     return dict(
         algorithm=algorithm,
@@ -85,8 +91,9 @@ def _build_dispatch_args(cfg, choices):
         env_config=env_config,
         batch_dir=batch_dir,
         results_dir=results_dir,
-        trial_id=str(c["trial_id"]),
+        trial_id=trial_id,
         view=c["view"],
+        view_dir=view_dir,
         checkpoint=c["checkpoint"],
         evaluate=c["evaluate"],
         debug=c["debug"],

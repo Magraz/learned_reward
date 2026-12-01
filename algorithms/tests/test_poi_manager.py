@@ -238,3 +238,162 @@ def test_view_records_manager_masks_in_evaluation_order(tmp_path):
 
     path = save_figure(plot_poi_masks(env, traj, "test"), tmp_path / "masks.png")
     assert path.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+# ------------------------------------------- the rovers' critic reads the mask
+
+
+def test_critic_sees_manager_mask_needs_the_manager():
+    env = load_rover_env("rover_2a_3poi_c2_implicit_gs")
+    config = RMAPPOConfig(
+        n_envs=1, n_steps=1, n_total_steps=1, use_recurrent_policy=False,
+        critic_sees_manager_mask=True,
+    )
+    with pytest.raises(ValueError, match="needs use_poi_manager"):
+        validate(config, env)
+
+
+@pytest.mark.parametrize("masks_reward", [False, True], ids=["observation", "reward"])
+@pytest.mark.parametrize("recurrent", [False, True], ids=["mappo_mlp", "rmappo"])
+@pytest.mark.parametrize("sees_mask", [False, True], ids=["V(s)", "V(s,mask)"])
+def test_the_rovers_critic_reads_the_managers_mask(sees_mask, recurrent, masks_reward):
+    """Under `critic_sees_manager_mask` the rovers' critic reads the global
+    state followed by the step's mask, in collection and in the rollout's
+    bootstrap value; the manager's own critic keeps the global state alone.
+    The flag off is the negative control. The manager hides POI 1 on every
+    step (head biases 20, -20, 20)."""
+    env = load_rover_env("rover_2a_3poi_c2_implicit_gs", overrides=["env.max_steps=5"])
+    config = RMAPPOConfig(
+        use_poi_manager=True, critic_sees_manager_mask=sees_mask,
+        manager_masks_reward=masks_reward, use_recurrent_policy=recurrent,
+        n_envs=2, n_steps=6, n_total_steps=12, n_epochs=1, n_minibatches=1,
+        data_chunk_length=3, hidden_size=8, n_eval_episodes=2,
+    )
+    init_fn, collect_fn, update_fn, eval_fn, _ = make_train(config, env)
+    state = init_fn(jax.random.PRNGKey(0))
+    state = state._replace(
+        train_state=_with_manager_bias(state.train_state, [20.0, -20.0, 20.0])
+    )
+    gs_dim, n_pois = env.global_state_dim, env.n_pois
+    width = gs_dim + n_pois if sees_mask else gs_dim
+    critic = state.train_state.critic_ts
+    kernels = [x.shape for x in jax.tree.leaves(critic.params) if x.ndim == 2]
+    assert (width, config.hidden_size) in kernels
+
+    shown = jnp.asarray([1.0, 0.0, 1.0])
+    after, (rover_traj, manager_traj), last_value, _ = collect_fn(state)
+    assert rover_traj.global_state.shape == (config.n_steps, config.n_envs, width)
+    assert manager_traj.global_state.shape == (config.n_steps, config.n_envs, gs_dim)
+    np.testing.assert_array_equal(
+        rover_traj.global_state[..., :gs_dim], manager_traj.global_state
+    )
+    if sees_mask:
+        np.testing.assert_array_equal(
+            rover_traj.global_state[..., gs_dim:],
+            manager_traj.action[..., 0, :].astype(jnp.float32),
+        )
+        np.testing.assert_array_equal(
+            rover_traj.global_state[..., gs_dim:],
+            np.broadcast_to(shown, rover_traj.global_state[..., gs_dim:].shape),
+        )
+
+    # The stored values are the critic's on the stored input.
+    for t in (0, 3):
+        values, _ = critic.apply_fn(
+            critic.params, rover_traj.global_state[t], rover_traj.critic_h[t],
+            rover_traj.mask[t],
+        )
+        np.testing.assert_allclose(
+            rover_traj.value[t], np.broadcast_to(values, rover_traj.value[t].shape),
+            rtol=1e-5, atol=1e-6,
+        )
+
+    # The bootstrap value of the state after the rollout reads the mask the
+    # manager draws there (fixed here by its head).
+    last_gs = jax.vmap(env.global_state)(after.env_state)
+    last_in = (
+        jnp.concatenate([last_gs, jnp.broadcast_to(shown, (config.n_envs, n_pois))], -1)
+        if sees_mask else last_gs
+    )
+    expected, _ = critic.apply_fn(critic.params, last_in, after.critic_h, after.mask)
+    np.testing.assert_allclose(
+        last_value[0], np.broadcast_to(expected, last_value[0].shape),
+        rtol=1e-5, atol=1e-6,
+    )
+
+    if sees_mask:
+        # The critic reads the mask: one global state, two masks, two values.
+        gs = rover_traj.global_state[0, :, :gs_dim]
+        h, mask = rover_traj.critic_h[0], rover_traj.mask[0]
+        hidden, _ = critic.apply_fn(
+            critic.params, jnp.concatenate([gs, jnp.zeros((2, n_pois))], -1), h, mask
+        )
+        all_shown, _ = critic.apply_fn(
+            critic.params, jnp.concatenate([gs, jnp.ones((2, n_pois))], -1), h, mask
+        )
+        assert not np.allclose(hidden, all_shown, atol=1e-4)
+
+    updated, losses = update_fn(after, (rover_traj, manager_traj), last_value)
+    assert all(np.isfinite(float(v)) for v in losses.values())
+    np.testing.assert_allclose(losses["ratio"], 1.0, atol=2e-6)
+    assert np.isfinite(float(eval_fn(updated.train_state, jax.random.PRNGKey(1))))
+
+
+def test_flipping_critic_sees_manager_mask_refuses_the_saved_files(tmp_path):
+    """The flag widens the critic's input, and `from_bytes` would load the
+    other width silently: both loaders raise instead, in both directions,
+    while the same config loads (the positive control)."""
+    from algorithms.rmappo_jax.run import RMAPPO_JAX_Runner
+
+    env = load_rover_env("rover_2a_3poi_c2_implicit_gs")
+
+    def runner(sees_mask):
+        config = RMAPPOConfig(
+            use_poi_manager=True, critic_sees_manager_mask=sees_mask,
+            use_recurrent_policy=False, n_envs=1, n_steps=1, n_total_steps=1,
+            hidden_size=8,
+        )
+        out = object.__new__(RMAPPO_JAX_Runner)
+        out.env, out.config = env, config
+        out.dirs = {"models": tmp_path / str(sees_mask)}
+        out.dirs["models"].mkdir(exist_ok=True)
+        return out, make_train(config, env)[0](jax.random.PRNGKey(0))
+
+    for saved in (False, True):
+        writer, state = runner(saved)
+        reader, other_state = runner(not saved)
+        params = writer.dirs["models"] / "models_finished.msgpack"
+        writer.save_params(state.train_state, params)
+        checkpoint = writer.dirs["models"] / "train_checkpoint.msgpack"
+        eval_rng = jax.random.PRNGKey(1)
+        writer._save_train_checkpoint(state, eval_rng, checkpoint)
+
+        writer._load_train_state()
+        writer._load_train_checkpoint(state, eval_rng, checkpoint)
+
+        reader.dirs = writer.dirs
+        with pytest.raises(ValueError, match="does not fit this config"):
+            reader._load_train_state()
+        with pytest.raises(ValueError, match="does not fit this config"):
+            reader._load_train_checkpoint(other_state, eval_rng, checkpoint)
+
+
+def test_critic_sees_manager_mask_leaves_every_key_chain_unchanged():
+    """The bootstrap mask is drawn from a key folded off the rollout's chain,
+    so with the same seed the rovers' actions, the manager's masks and the
+    carried key are those of a run without the flag."""
+    env = load_rover_env("rover_2a_3poi_c2_implicit_gs", overrides=["env.max_steps=5"])
+    outs = []
+    for sees_mask in (False, True):
+        config = RMAPPOConfig(
+            use_poi_manager=True, critic_sees_manager_mask=sees_mask,
+            use_recurrent_policy=True, n_envs=2, n_steps=6, n_total_steps=12,
+            data_chunk_length=3, hidden_size=8, manager_init_bias=0.0,
+        )
+        init_fn, collect_fn, _, _, _ = make_train(config, env)
+        after, (rover_traj, manager_traj), _, _ = collect_fn(init_fn(jax.random.PRNGKey(0)))
+        outs.append((rover_traj.action, manager_traj.action, after.rng))
+    for without, with_mask in zip(*outs):
+        np.testing.assert_array_equal(without, with_mask)
+    # Not trivially equal: at bias 0 the manager's masks vary.
+    assert 0 < float(outs[0][1].mean()) < 1

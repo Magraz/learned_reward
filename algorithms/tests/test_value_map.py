@@ -20,6 +20,7 @@ from environments.rover.value_map import (
     CriticProbe,
     discounted_return_to_go,
     grid_axes,
+    mask_at,
     phase_steps,
     state_at,
     visitation_maps,
@@ -382,3 +383,86 @@ def test_mappo_jax_view_writes_the_value_maps(tmp_path):
     )
     paths = runner._view_rover(n_episodes=1, n_visitation_episodes=3)
     _pngs(paths, ["value_map_seed8.png", "value_visitation.png"])
+
+
+# ------------------------------------------- a critic that reads the POI mask
+
+
+def _mask_reading_rmappo(env, recurrent):
+    """An untrained `critic_sees_manager_mask` run whose manager hides POI 1
+    on every step (head biases 3, -3, 3), with non-trivial ValueNorm."""
+    config = RMAPPOConfig(
+        use_poi_manager=True, critic_sees_manager_mask=True,
+        use_recurrent_policy=recurrent, n_envs=1, n_steps=2, n_total_steps=2,
+        data_chunk_length=2, hidden_size=8,
+    )
+    ts = make_train(config, env)[0](jax.random.PRNGKey(0)).train_state
+    manager = ts.manager
+    params = manager.actor_ts.params
+    head = {**params["params"]["action_out"], "bias": jnp.asarray([3.0, -3.0, 3.0])}
+    params = {**params, "params": {**params["params"], "action_out": head}}
+    ts = ts._replace(
+        manager=manager._replace(actor_ts=manager.actor_ts.replace(params=params))
+    )
+    value_norm = ts.value_norm
+    for returns in (jnp.array([1.0, 3.0]), jnp.array([2.0, 6.0])):
+        value_norm = vn_lib.update(value_norm, returns)
+    return config, ts._replace(value_norm=value_norm)
+
+
+@pytest.mark.parametrize("recurrent", [False, True], ids=["mappo_mlp", "rmappo"])
+def test_a_mask_reading_critic_gets_the_recorded_masks(recurrent):
+    """Along the path each state is valued with the mask the manager chose
+    at it (the state after the last step reuses the last mask), and a slice
+    at the team centre holding the step's mask is the path's value."""
+    env = load_rover_env("rover_2a_3poi_c2_implicit_gs", ["env.max_steps=12"])
+    config, ts = _mask_reading_rmappo(env, recurrent)
+    runner = _stub(RMAPPO_JAX_Runner, env, config)
+    traj = _episode(env, runner, ts)
+    n_steps = traj.actions.shape[0]
+    np.testing.assert_array_equal(traj.poi_masks, [[True, False, True]] * n_steps)
+    value_fn, initial_hidden = runner._view_critic(ts)
+    values, hidden = CriticProbe(env, value_fn, initial_hidden).along(traj)
+
+    def host_loop(masks):
+        h = jnp.zeros((1, config.recurrent_N, config.hidden_size)) if recurrent else jnp.zeros(())
+        out = []
+        for t in range(n_steps + 1):
+            gs = env.global_state(state_at(traj, t))[None]
+            mask = jnp.asarray(masks[min(t, n_steps - 1)], jnp.float32)[None]
+            raw, h = ts.critic_ts.apply_fn(
+                ts.critic_ts.params, jnp.concatenate([gs, mask], -1), h, jnp.ones((1,))
+            )
+            out.append(float(vn_lib.denormalize(ts.value_norm, raw).mean()))
+        return np.asarray(out)
+
+    np.testing.assert_allclose(values, host_loop(traj.poi_masks), rtol=1e-5, atol=1e-5)
+    # Negative control: the critic reads the mask, so another mask (all shown)
+    # gives other values.
+    assert not np.allclose(values, host_loop(np.ones_like(traj.poi_masks)), atol=1e-4)
+
+    probe = CriticProbe(env, value_fn, initial_hidden, n_headings=1)
+    for t in (0, 6, n_steps):
+        state = state_at(traj, t)
+        centre = np.asarray(state.rovers.position).mean(axis=0)
+        here = probe.values_at(
+            state, jax.tree.map(lambda x: x[t], hidden), centre[None],
+            poi_mask=mask_at(traj, t),
+        )
+        np.testing.assert_allclose(here[0], values[t], rtol=1e-5, atol=1e-5)
+
+    # Without the recorded masks the critic's input cannot be built.
+    with pytest.raises(ValueError, match="critic_sees_manager_mask"):
+        probe.along(dataclasses.replace(traj, poi_masks=None))
+
+
+def test_mask_reading_critic_view_writes_the_value_maps(tmp_path):
+    import matplotlib
+
+    matplotlib.use("Agg")
+    env = load_rover_env("rover_2a_3poi_c2_implicit_gs", ["env.max_steps=10"])
+    config, ts = _mask_reading_rmappo(env, recurrent=True)
+    runner = _stub(RMAPPO_JAX_Runner, env, config, ts, tmp_path)
+    paths = runner._view_rover(n_episodes=1, n_visitation_episodes=3)
+    _pngs(paths, ["manager_masks_seed8.png", "value_map_seed8.png",
+                  "value_visitation.png"])

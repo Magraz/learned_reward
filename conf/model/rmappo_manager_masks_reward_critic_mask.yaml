@@ -1,0 +1,13 @@
+# @package _global_
+# rmappo_manager_masks_reward plus the rovers' critic reading the manager's
+# mask of the step (`params.critic_sees_manager_mask`): V(s, mask). Here the
+# mask gates the training reward too, so without it the critic cannot tell a
+# POI that paid nothing because it was hidden from one the rovers missed.
+# Evaluation and view stay ungated, as in rmappo_manager_masks_reward.
+# Needs an env group with `env.global_state: true`, as rmappo_manager does.
+defaults:
+  - rmappo_manager_masks_reward
+  - _self_
+
+params:
+  critic_sees_manager_mask: true

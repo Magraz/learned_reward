@@ -27,6 +27,11 @@ the rovers (`team_value`).
 Algorithm-agnostic: everything takes ``value_fn(states, h, mask) -> (values
 (B, n_outputs), h)`` over a batch of ``B`` env states, as ``rollout`` takes a
 ``policy_fn``; ``MAPPO_JAX_Runner._view_critic`` builds it for both stacks.
+When the trajectory recorded the POI manager's masks (``Trajectory.poi_masks``)
+they are passed on as ``value_fn(..., poi_mask=(B, P))``, for a critic that
+reads them (``rmappo_jax``'s ``critic_sees_manager_mask``): along the path
+each state gets the mask chosen at it, and a slice holds its step's mask
+fixed, like the budgets and the hidden state.
 ``view=true`` draws both maps (``visualize.plot_value_slices`` and
 ``visualize.plot_value_visitation``).
 """
@@ -61,6 +66,16 @@ def grid_axes(env, n_cells):
     cell = max(width, height) / n_cells
     nx, ny = max(1, round(width / cell)), max(1, round(height / cell))
     return (np.arange(nx) + 0.5) * width / nx, (np.arange(ny) + 0.5) * height / ny
+
+
+def mask_at(traj, t):
+    """The POI mask ``(P,)`` the manager chose at step ``t`` (the last one for
+    the state after the final step), or None when the trajectory recorded
+    none."""
+    if traj.poi_masks is None:
+        return None
+    masks = np.asarray(traj.poi_masks)
+    return masks[min(t, len(masks) - 1)]
 
 
 def state_at(traj, t):
@@ -128,7 +143,8 @@ class CriticProbe:
         env: the rover env the critic trained on.
         value_fn: ``value_fn(states, h, mask (B,)) -> (values (B, n_outputs),
             h)`` over a batch of ``B`` env states, values in reward units
-            (``MAPPO_JAX_Runner._view_critic``).
+            (``MAPPO_JAX_Runner._view_critic``). Given POI masks, it is called
+            with ``poi_mask=(B, P)`` as well.
         initial_hidden: ``initial_hidden(B)``, the hidden state an episode
             starts from (zeros, or a scalar placeholder for a feedforward
             critic).
@@ -151,18 +167,29 @@ class CriticProbe:
         offsets = 2 * jnp.pi * jnp.arange(self.n_headings) / self.n_headings
         ones = jnp.ones((self.n_headings,))
 
+        def value(states, h, mask, poi_mask):
+            # A POI mask is passed on only when one was recorded, so a
+            # value_fn without the keyword serves runs without a manager.
+            if poi_mask is None:
+                return value_fn(states, h, mask)
+            return value_fn(states, h, mask, poi_mask=poi_mask)
+
         @jax.jit
-        def along(states):
-            def body(h, state):
+        def along(states, poi_masks):
+            def body(h, step):
+                state, poi_mask = step
                 batched = jax.tree.map(lambda x: x[None], state)
-                values, h_next = value_fn(batched, h, jnp.ones((1,)))
+                values, h_next = value(
+                    batched, h, jnp.ones((1,)),
+                    None if poi_mask is None else poi_mask[None],
+                )
                 return h_next, (team_value(values)[0], h)
 
-            _, (values, hidden) = jax.lax.scan(body, h0, states)
+            _, (values, hidden) = jax.lax.scan(body, h0, (states, poi_masks))
             return values, hidden
 
         @jax.jit
-        def values_at(state, h, points):
+        def values_at(state, h, points, poi_mask):
             rovers = state.rovers
             shift = -rovers.position.mean(axis=0)
             h = h if h.ndim == 0 else jnp.broadcast_to(h, (self.n_headings, *h.shape[1:]))
@@ -183,7 +210,12 @@ class CriticProbe:
                     ),
                     t=jnp.broadcast_to(state.t, (self.n_headings,)),
                 )
-                values, _ = value_fn(states, h, ones)
+                masks = (
+                    None
+                    if poi_mask is None
+                    else jnp.broadcast_to(poi_mask, (self.n_headings, *poi_mask.shape))
+                )
+                values, _ = value(states, h, ones, masks)
                 return team_value(values).mean()
 
             return jax.lax.map(at_point, points, batch_size=chunk_size)
@@ -197,28 +229,39 @@ class CriticProbe:
         the episode's initial hidden state, as in training. ``hidden[t]`` is
         the hidden state carried into step ``t`` (what a slice of that step
         starts from). Padded to ``max_steps + 1`` states, so every episode
-        reuses one compilation."""
+        reuses one compilation. Recorded POI masks go with their states (the
+        state after the final step, never queried in training, reuses the
+        last one)."""
         if traj.states is None:
             raise ValueError("the trajectory has no recorded states (use rollout_view_policy)")
         n = int(np.asarray(traj.poi_remaining).shape[0])
-        padded = jax.tree.map(
-            lambda x: jnp.concatenate([x, jnp.repeat(x[-1:], self.n_steps - n, axis=0)]),
-            traj.states,
-        )
-        values, hidden = self._along(padded)
+
+        def pad(x):
+            return jnp.concatenate(
+                [x, jnp.repeat(x[-1:], self.n_steps - x.shape[0], axis=0)]
+            )
+
+        padded = jax.tree.map(pad, traj.states)
+        masks = None if traj.poi_masks is None else pad(jnp.asarray(traj.poi_masks))
+        values, hidden = self._along(padded, masks)
         return np.asarray(values[:n]), jax.tree.map(lambda x: x[:n], hidden)
 
-    def values_at(self, state, h, points):
+    def values_at(self, state, h, points, poi_mask=None):
         """``(N,)`` values with the team translated so its centroid sits on
-        each of ``points (N, 2)``, averaged over the probe's headings."""
-        return np.asarray(self._values_at(state, h, jnp.asarray(points, jnp.float32)))
+        each of ``points (N, 2)``, averaged over the probe's headings.
+        ``poi_mask (P,)``, the manager's mask of the step, is held fixed."""
+        return np.asarray(self._values_at(
+            state, h, jnp.asarray(points, jnp.float32),
+            None if poi_mask is None else jnp.asarray(poi_mask),
+        ))
 
-    def team_slice(self, state, h, xs, ys):
+    def team_slice(self, state, h, xs, ys, poi_mask=None):
         """``(ny, nx)`` values over the grid with cell centres ``xs`` and ``ys``
-        (row 0 = smallest y, for ``imshow(origin="lower")``)."""
+        (row 0 = smallest y, for ``imshow(origin="lower")``), the POI mask
+        ``poi_mask (P,)`` held fixed when given (``mask_at``)."""
         grid_x, grid_y = np.meshgrid(xs, ys)
         points = np.stack([grid_x.ravel(), grid_y.ravel()], axis=1)
-        return self.values_at(state, h, points).reshape(len(ys), len(xs))
+        return self.values_at(state, h, points, poi_mask).reshape(len(ys), len(xs))
 
     def visited(self, traj, gamma):
         """``(centroids (T, 2), values (T,), returns (T,))`` at every state of

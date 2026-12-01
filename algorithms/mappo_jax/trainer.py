@@ -47,8 +47,10 @@ def global_state_dim(env) -> int:
     per-agent observations, which is what every MJX env does by default.
 
     Shared by `make_train` and `run.py`'s checkpoint reload so the critic built at resume
-    cannot disagree with the one that was trained — `flax.serialization.from_bytes`
-    needs an exactly-shaped target tree, so a mismatch here is a load failure.
+    cannot disagree with the one that was trained. `flax.serialization.from_bytes`
+    restores arrays with their saved shapes and never compares them to the
+    template's, so the loaders call `run.check_loaded_shapes` to turn a mismatch
+    into a load failure.
     """
     if hasattr(env, "global_state"):
         return int(env.global_state_dim)

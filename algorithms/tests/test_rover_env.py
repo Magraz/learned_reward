@@ -85,7 +85,7 @@ def stay(n_agents):
 
 
 def test_reset_and_step_jit_and_vmap():
-    env = load_rover_env("rover_2poi_c2")
+    env = load_rover_env("rover_4a_2poi_c2")
     keys = jax.random.split(jax.random.PRNGKey(0), 8)
     obs, state = jax.jit(jax.vmap(env.reset))(keys)
     assert obs.shape == (8, env.n_agents, env.observation_dim) == (8, 4, 16)
@@ -282,7 +282,7 @@ def test_difference_rewards_match_the_team_reward_without_each_rover(orders):
 
     With ``orders`` the random budgets also lock and unlock POIs.
     """
-    cfg = load_env_config("rover_4poi_c1234")
+    cfg = load_env_config("rover_4a_4poi_c1234")
     for entry, order in zip(cfg["pois"]["entries"], orders or ()):
         entry["order"] = order
     env = make_rover_env(cfg)
@@ -328,7 +328,7 @@ def test_the_mode_picks_the_per_rover_reward_and_the_team_reward_stays_g(mode, p
 
 
 def test_rollouts_score_the_team_reward_under_difference_rewards():
-    env = load_rover_env("rover_2poi_c2", ["env.reward.mode=difference_rewards"])
+    env = load_rover_env("rover_4a_2poi_c2", ["env.reward.mode=difference_rewards"])
     traj = rollout(env, make_scripted_coalition_policy(env), jax.random.PRNGKey(0))
     # two rovers complete each coupling, so the D_i sum to 2 G; the return is G's
     np.testing.assert_allclose(traj.episode_return, 2.0, atol=1e-5)
@@ -381,7 +381,7 @@ def test_truncation_at_max_steps_is_exclusive_with_termination():
 
 
 def test_orders_default_to_zero_and_leave_every_poi_unlocked():
-    env = load_rover_env("rover_4poi_c1234")
+    env = load_rover_env("rover_4a_4poi_c1234")
     pois = env.pois.init(jax.random.PRNGKey(0), env)
     np.testing.assert_array_equal(np.asarray(pois.order), [0, 0, 0, 0])
     assert pois.order.dtype == jnp.int32
@@ -843,14 +843,14 @@ def test_every_rover_variant_composes_and_builds():
 
 
 def test_default_variant_is_two_pois_of_coupling_two():
-    env = load_rover_env("rover_2poi_c2")
+    env = load_rover_env("rover_4a_2poi_c2")
     pois = env.pois.init(jax.random.PRNGKey(0), env)
     assert env.n_pois == 2
     np.testing.assert_array_equal(np.asarray(pois.coupling), [2, 2])
 
 
 def test_hydra_overrides_reach_the_env():
-    env = load_rover_env("rover_2poi_c2", overrides=["env.n_agents=6", "env.max_steps=40"])
+    env = load_rover_env("rover_4a_2poi_c2", overrides=["env.n_agents=6", "env.max_steps=40"])
     assert (env.n_agents, env.max_steps) == (6, 40)
 
 
@@ -871,7 +871,7 @@ def test_hydra_overrides_reach_the_env():
     ],
 )
 def test_bad_config_raises(edit, message):
-    cfg = load_env_config("rover_2poi_c2")
+    cfg = load_env_config("rover_4a_2poi_c2")
     edit(cfg)
     with pytest.raises(ValueError, match=message):
         make_rover_env(cfg)
@@ -903,7 +903,7 @@ def test_pois_ordered_after_one_that_can_never_pay_warn():
 
 
 def test_scripted_team_uses_up_every_poi_and_rollout_freezes_after_the_end():
-    env = load_rover_env("rover_2poi_c2")
+    env = load_rover_env("rover_4a_2poi_c2")
     policy = make_scripted_coalition_policy(env)
     traj = jax.jit(jax.vmap(lambda k: rollout(env, policy, k)))(
         jax.random.split(jax.random.PRNGKey(0), 4)
@@ -922,7 +922,7 @@ def test_scripted_team_uses_up_every_poi_and_rollout_freezes_after_the_end():
 
 def test_rollout_vmaps_over_a_population_of_policy_parameters():
     """Evolutionary-algorithm usage: one fitness per parameter set."""
-    env = load_rover_env("rover_2poi_c2")
+    env = load_rover_env("rover_4a_2poi_c2")
 
     def linear_policy(params, key, obs, state):
         return jnp.tanh(obs @ params)
@@ -993,6 +993,10 @@ ROUTE_PLAN_FLOORS = {
     "rover_4a_16poi_c4_grid_ord": 15.0,
     "rover_6a_16poi_c6_grid": 15.0,
     "rover_6a_16poi_c6_grid_ord": 15.0,
+    # More rovers than the coupling, the whole team on the source's route
+    # (policies.MORE_ROVER_FAMILIES). Keyed by the plan parent of their `_gs`
+    # and `_hidden_gs` groups, which has no conf file.
+    **{f"rover_{n}a_16poi_c{c}_grid": 15.0 for c in (1, 2) for n in range(c + 1, c + 4)},
     "rover_3a_3poi_c3_implicit": 6.0,  # 6.08-6.24 of 10
     "rover_3a_3poi_c3_implicit_ord": 6.0,  # 6.08-6.24
     "rover_1a_3poi_c1_implicit": 6.0,  # 6.13-6.28 of 10
@@ -1041,7 +1045,7 @@ def test_plan_routes_fills_each_team_and_rejects_bad_plans():
 
 
 def test_rollouts_are_deterministic_given_the_key():
-    env = load_rover_env("rover_2poi_c2")
+    env = load_rover_env("rover_4a_2poi_c2")
     run = jax.jit(lambda k: rollout(env, random_policy, k))
     a, b = run(jax.random.PRNGKey(7)), run(jax.random.PRNGKey(7))
     np.testing.assert_array_equal(np.asarray(a.positions), np.asarray(b.positions))
@@ -1104,12 +1108,22 @@ def test_figures_label_each_poi_order_only_in_an_ordered_layout():
         ticks = [t.get_text() for ax in fig.axes for t in ax.get_yticklabels()]
         return texts + ticks
 
-    cfg = load_env_config("rover_2poi_c2")
+    def poi_labels(fig):
+        # The arena panel's texts other than the sensing-radius label and the
+        # rovers' heading arrows (annotations with empty text).
+        return [t.get_text() for t in fig.axes[0].texts
+                if t.get_text() and not t.get_text().startswith("sensing")]
+
+    cfg = load_env_config("rover_4a_2poi_c2")
     plain = make_rover_env(cfg)
-    assert not any("order" in s for s in labels(plot_arena(plain)))
+    # One label per POI, and no order suffix when every order is equal.
+    assert poi_labels(plot_arena(plain)) == ["P0-V1.0-C2-R0.1", "P1-V1.0-C2-R0.1"]
     cfg["pois"]["entries"][0]["order"] = 1
     env = make_rover_env(cfg)
-    assert "P0 · order 1" in labels(plot_arena(env))
+    assert poi_labels(plot_arena(env)) == ["P0-V1.0-C2-R0.1-O1", "P1-V1.0-C2-R0.1-O0"]
     traj = rollout(env, make_scripted_coalition_policy(env), jax.random.PRNGKey(0))
-    found = labels(plot_trajectory(env, traj))
-    assert "P1 · c=2 · order 0" in found and "P0 (c=2, order 1)" in found
+    fig = plot_trajectory(env, traj)
+    assert poi_labels(fig) == ["P0-V1.0-C2-R0.1-O1", "P1-V1.0-C2-R0.1-O0"]
+    assert "P0 (c=2, order 1)" in labels(fig)
+    cfg["pois"]["entries"][0].update(value=5.0, coupling=4, rate=0.25)
+    assert poi_labels(plot_arena(make_rover_env(cfg)))[0] == "P0-V5.0-C4-R0.25-O1"
