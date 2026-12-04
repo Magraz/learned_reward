@@ -27,6 +27,9 @@ Rollouts follow on-policy's shared runner (`runner/shared/*_runner.py`):
   manager's) pairs, each trained by its own `ppo_update`. Under
   `manager_masks_reward` the mask also gates collection's reward (a hidden POI
   pays nothing and keeps its budget); evaluation stays ungated.
+- With `actor_sees_global_state` (not on-policy's), the rovers' actor reads
+  each agent's observation followed by its own copy of the env's global state
+  (`actor_input_fn`); the buffer stores that input as `Transition.obs`.
 
 `make_train` returns the same `(init_fn, collect_fn, update_fn, eval_fn,
 num_updates)` contract as `mappo_jax`, so `MAPPO_JAX_Runner.train` drives it.
@@ -39,6 +42,7 @@ import jax.numpy as jnp
 
 from algorithms.mappo_jax.trainer import (
     EvalPolicy,
+    global_state_dim,
     global_state_fn,
     make_eval_fn,
     per_agent_rewards,
@@ -99,8 +103,39 @@ def validate(config: RMAPPOConfig, env):
             "critic_sees_manager_mask feeds the POI manager's mask to the rovers' "
             "critic: it needs use_poi_manager: true"
         )
+    if config.actor_sees_global_state and not hasattr(env, "agent_global_state"):
+        raise ValueError(
+            "actor_sees_global_state feeds the env's global state to the rovers' "
+            "actor: set `env.global_state: true` (rover) in the env group"
+        )
     if config.use_poi_manager:
         manager_lib.validate_manager(config, env)
+
+
+def actor_input_dim(config: RMAPPOConfig, env) -> int:
+    """Width of the rovers' actor input: the observation's, plus the global
+    state's under `actor_sees_global_state`."""
+    extra = global_state_dim(env) if config.actor_sees_global_state else 0
+    return int(env.observation_dim) + extra
+
+
+def actor_input_fn(config: RMAPPOConfig, env):
+    """`(obs (B, N, obs_dim), env_state) -> (B, N, actor_input_dim)`: what the
+    rovers' actor reads, the one definition shared by collection, evaluation
+    and `view()`. `obs` is the observation the rovers sense (the POI
+    manager's masked one when there is a manager).
+
+    Without `actor_sees_global_state`, `obs` unchanged. With it, each agent's
+    observation followed by its own copy of the env's global state
+    (`env.agent_global_state`: the global state with that agent's position
+    first), every POI included whether hidden or not.
+    """
+    if not config.actor_sees_global_state:
+        return lambda obs, env_state: obs
+    v_agent_global_state = jax.vmap(env.agent_global_state)
+    return lambda obs, env_state: jnp.concatenate(
+        [obs, v_agent_global_state(env_state).astype(obs.dtype)], axis=-1
+    )
 
 
 def actor_step(
@@ -144,7 +179,10 @@ def critic_step(critic_apply, params, cent_obs, h, mask, n_agents):
 def make_train(config: RMAPPOConfig, env):
     validate(config, env)
     n_agents = env.n_agents
-    obs_dim = env.observation_dim
+    # The rovers' actor input: the observation, plus each agent's global state
+    # under `actor_sees_global_state` (actor_input_fn).
+    actor_dim = actor_input_dim(config, env)
+    _actor_input = actor_input_fn(config, env)
     action_dim = env.action_dim
     discrete = getattr(env, "discrete", False)
     # The rovers' critic input: the global state, plus the manager's mask
@@ -198,7 +236,7 @@ def make_train(config: RMAPPOConfig, env):
     def init_fn(rng: jax.Array) -> RunnerState:
         rng, init_rng, reset_rng = jax.random.split(rng, 3)
         train_state = create_train_state(
-            init_rng, config, obs_dim, critic_dim, action_dim, discrete, num_updates,
+            init_rng, config, actor_dim, critic_dim, action_dim, discrete, num_updates,
             n_critic_outputs=n_critic_outputs(env),
         )
         if use_manager:
@@ -239,11 +277,14 @@ def make_train(config: RMAPPOConfig, env):
         critic_in = manager_lib.critic_input(
             config, global_state, manager_out[0] if use_manager else None
         )
+        # What the rovers' actor reads (and the buffer stores): the observation,
+        # followed by each agent's global state under `actor_sees_global_state`.
+        actor_in = _actor_input(obs, env_state)
         action_mask = _avail(env_state)
         actions, log_probs, next_actor_h = actor_step(
             train_state.actor_ts.apply_fn,
             train_state.actor_ts.params,
-            obs,
+            actor_in,
             actor_h,
             mask,
             action_rng,
@@ -293,7 +334,7 @@ def make_train(config: RMAPPOConfig, env):
         )
 
         transition = Transition(
-            obs=obs,
+            obs=actor_in,
             global_state=critic_in,
             actor_h=actor_h,
             critic_h=critic_h,
@@ -441,7 +482,7 @@ def make_train(config: RMAPPOConfig, env):
         actions, _, hidden = actor_step(
             train_state.actor_ts.apply_fn,
             train_state.actor_ts.params,
-            obs,
+            _actor_input(obs, env_state),
             hidden,
             jnp.ones((obs.shape[0],)),
             jax.random.PRNGKey(0),

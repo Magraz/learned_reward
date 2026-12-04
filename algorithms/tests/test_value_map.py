@@ -358,6 +358,27 @@ def test_manager_view_writes_the_value_maps(tmp_path):
     assert not np.array_equal(sampled.poi_masks, likely.poi_masks)
 
 
+@pytest.mark.parametrize("manager", [False, True], ids=["rmappo", "rmappo_manager"])
+def test_actor_global_state_view_writes_the_value_maps(manager, tmp_path):
+    """`view()` end to end with the actor reading the global state
+    (`actor_sees_global_state`): the view policies build the actor's wider
+    input from the env state of every decision, sampled episodes included."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    env = load_rover_env("rover_2a_3poi_c2_implicit_gs", ["env.max_steps=10"])
+    config = RMAPPOConfig(
+        actor_sees_global_state=True, use_poi_manager=manager,
+        use_recurrent_policy=True, n_envs=1, n_steps=2, n_total_steps=2,
+        data_chunk_length=2, hidden_size=8,
+    )
+    ts = make_train(config, env)[0](jax.random.PRNGKey(0)).train_state
+    runner = _stub(RMAPPO_JAX_Runner, env, config, ts, tmp_path)
+    paths = runner._view_rover(n_episodes=1, n_visitation_episodes=3)
+    names = ["value_map_seed8.png", "value_visitation.png"]
+    _pngs(paths, names + (["manager_masks_seed8.png"] if manager else []))
+
+
 def test_mappo_jax_view_writes_the_value_maps(tmp_path):
     import matplotlib
 

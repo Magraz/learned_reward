@@ -88,6 +88,17 @@ class Params:
     # critic's input width, so a resume under the other value fails the load's
     # shape check (it is not in run.META_FIELDS either).
     critic_sees_manager_mask: bool = False
+    # Not on-policy's: the rovers' actor reads the env's global state too, the
+    # same values the critic and the POI manager read. Each rover's input is
+    # its own observation followed by its own copy of the global state, its
+    # own position first (rover `env.agent_global_state`). It tests whether
+    # the manager's privileged information alone explains its gain. Needs the
+    # env's global state (rover `env.global_state: true`). Combines with
+    # use_poi_manager: the observation part is then the masked one, while the
+    # global state part shows every POI. It changes the actor's input width,
+    # so a resume under the other value fails the load's shape check (it is
+    # not in run.META_FIELDS).
+    actor_sees_global_state: bool = False
 
 
 @dataclass
@@ -150,6 +161,7 @@ class RMAPPOConfig:
     manager_init_bias: float = 3.0
     manager_masks_reward: bool = False
     critic_sees_manager_mask: bool = False
+    actor_sees_global_state: bool = False
     use_recurrent_policy: bool = True
     hidden_size: int = 64
     layer_N: int = 1
@@ -212,6 +224,7 @@ def make_config(params: Params, model_params: Model_Params, n_envs: int):
         manager_init_bias=params.manager_init_bias,
         manager_masks_reward=params.manager_masks_reward,
         critic_sees_manager_mask=params.critic_sees_manager_mask,
+        actor_sees_global_state=params.actor_sees_global_state,
         **dataclasses.asdict(model_params),
     )
 
@@ -225,7 +238,9 @@ class Transition(NamedTuple):
     stored once per env, not once per agent; the sampler repeats it per agent.
     """
 
-    obs: jax.Array  # (n_envs, n_agents, obs_dim)
+    # (n_envs, n_agents, actor input width): what the rovers' actor read, the
+    # observation (plus each agent's global state under actor_sees_global_state)
+    obs: jax.Array
     # (n_envs, critic input width): the rovers' critic input, the global state
     # (plus the manager's mask under critic_sees_manager_mask)
     global_state: jax.Array

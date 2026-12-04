@@ -37,6 +37,8 @@ from algorithms.rmappo_jax.mappo import (
     zero_hidden,
 )
 from algorithms.rmappo_jax.trainer import (
+    actor_input_dim,
+    actor_input_fn,
     actor_step,
     make_train,
     n_critic_outputs,
@@ -61,20 +63,27 @@ META_FIELDS = (
 class RecurrentViewPolicy:
     """`view()`'s policy, carrying the GRU hidden state across the decisions of
     one rendered episode (the `StatelessViewPolicy` interface, including its
-    `deterministic` and `seed`)."""
+    `deterministic` and `seed`). Under `actor_sees_global_state` the actor's
+    input is built from the env state of the decision, so `state` is
+    required."""
 
     def __init__(self, train_state, env, config, deterministic=True, seed=0):
         discrete = getattr(env, "discrete", False)
         n_agents, obs_dim = env.n_agents, env.observation_dim
         self._initial_hidden = zero_hidden(config, (1, n_agents))
+        self._reads_state = config.actor_sees_global_state
+        actor_input = actor_input_fn(config, env)
 
         @jax.jit
-        def act(obs, hidden, mask, key):
+        def act(obs, state, hidden, mask, key):
             key, action_key = jax.random.split(key)
+            actor_in = obs.reshape(1, n_agents, obs_dim)
+            if state is not None:
+                actor_in = actor_input(actor_in, jax.tree.map(lambda x: x[None], state))
             actions, _, hidden = actor_step(
                 train_state.actor_ts.apply_fn,
                 train_state.actor_ts.params,
-                obs.reshape(1, n_agents, obs_dim),
+                actor_in,
                 hidden,
                 jnp.ones((1,)),
                 action_key,
@@ -92,8 +101,13 @@ class RecurrentViewPolicy:
         self._hidden = self._initial_hidden
 
     def __call__(self, obs, mask=None, state=None):
+        if self._reads_state and state is None:
+            raise ValueError(
+                "this actor reads the global state (actor_sees_global_state): "
+                "pass the env state of the decision"
+            )
         actions, self._hidden, self._key = self._act(
-            obs, self._hidden, mask, self._key
+            obs, state if self._reads_state else None, self._hidden, mask, self._key
         )
         return actions
 
@@ -144,7 +158,7 @@ class ManagedViewPolicy:
         if state is None:
             raise ValueError("the POI manager's view policy needs the env state")
         obs, self.last_poi_mask, self._key = self._manage(obs, state, self._key)
-        return self._rovers(obs, mask)
+        return self._rovers(obs, mask, state=state)
 
 
 class RMAPPO_JAX_Runner(MAPPO_JAX_Runner):
@@ -199,6 +213,16 @@ class RMAPPO_JAX_Runner(MAPPO_JAX_Runner):
             f"reward_mode={getattr(self.env, 'reward_mode', 'team')} | "
             f"centralized input: gs_dim={global_state_dim(self.env)} "
             f"(env hook: {hasattr(self.env, 'global_state')})"
+        )
+        print(
+            f"  actor input={actor_input_dim(config, self.env)} | actor sees "
+            "global state: "
+            + (
+                f"on (observation {self.env.observation_dim} + global state "
+                f"{global_state_dim(self.env)}, own position first)"
+                if config.actor_sees_global_state
+                else "off"
+            )
         )
         if config.use_poi_manager:
             print(
@@ -348,7 +372,7 @@ class RMAPPO_JAX_Runner(MAPPO_JAX_Runner):
         train_state = create_train_state(
             jax.random.PRNGKey(0),
             self.config,
-            self.env.observation_dim,
+            actor_input_dim(self.config, self.env),
             critic_input_dim(self.config, self.env),
             self.env.action_dim,
             getattr(self.env, "discrete", False),

@@ -1,0 +1,13 @@
+# @package _global_
+# rmappo_manager plus the rovers' actor reading the env's global state
+# (`params.actor_sees_global_state`), as in rmappo_actor_gs. The rovers'
+# observation is still the manager's masked one; the global state appended to
+# it shows every POI. With the information already in the rovers' input, any
+# gain over rmappo_actor_gs is what the manager adds beyond that information.
+# Needs an env group with `env.global_state: true` (the `_gs` groups).
+defaults:
+  - rmappo_manager
+  - _self_
+
+params:
+  actor_sees_global_state: true

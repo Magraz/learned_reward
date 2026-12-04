@@ -339,23 +339,25 @@ def test_the_rovers_critic_reads_the_managers_mask(sees_mask, recurrent, masks_r
     assert np.isfinite(float(eval_fn(updated.train_state, jax.random.PRNGKey(1))))
 
 
-def test_flipping_critic_sees_manager_mask_refuses_the_saved_files(tmp_path):
-    """The flag widens the critic's input, and `from_bytes` would load the
+@pytest.mark.parametrize("flag", ["critic_sees_manager_mask", "actor_sees_global_state"])
+def test_flipping_an_input_widening_flag_refuses_the_saved_files(flag, tmp_path):
+    """`critic_sees_manager_mask` widens the critic's input and
+    `actor_sees_global_state` the actor's, and `from_bytes` would load the
     other width silently: both loaders raise instead, in both directions,
     while the same config loads (the positive control)."""
     from algorithms.rmappo_jax.run import RMAPPO_JAX_Runner
 
     env = load_rover_env("rover_2a_3poi_c2_implicit_gs")
 
-    def runner(sees_mask):
+    def runner(flag_on):
         config = RMAPPOConfig(
-            use_poi_manager=True, critic_sees_manager_mask=sees_mask,
+            use_poi_manager=True, **{flag: flag_on},
             use_recurrent_policy=False, n_envs=1, n_steps=1, n_total_steps=1,
             hidden_size=8,
         )
         out = object.__new__(RMAPPO_JAX_Runner)
         out.env, out.config = env, config
-        out.dirs = {"models": tmp_path / str(sees_mask)}
+        out.dirs = {"models": tmp_path / str(flag_on)}
         out.dirs["models"].mkdir(exist_ok=True)
         return out, make_train(config, env)[0](jax.random.PRNGKey(0))
 

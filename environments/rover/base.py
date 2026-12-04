@@ -30,6 +30,7 @@ import math
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from environments.rover.observations import SectorDensityObservation
 from environments.rover.rewards import CouplingDepletionReward
@@ -59,8 +60,11 @@ class BaseRoverEnv:
         global_state: true publishes ``global_state(state)`` and
             ``global_state_dim`` (see ``_global_state``), the hook the JAX
             stacks' critics read (``mappo_jax.trainer.global_state_fn``) and
-            the ``rmappo_jax`` POI manager requires. False (default): neither
-            attribute exists, so the critics read the concatenated
+            the ``rmappo_jax`` POI manager requires, and
+            ``agent_global_state(state)`` (see ``_agent_global_state``), each
+            rover's own copy of it, which the ``rmappo_jax`` actor reads
+            under ``actor_sees_global_state``. False (default): none of these
+            attributes exists, so the critics read the concatenated
             observations.
     """
 
@@ -132,6 +136,12 @@ class BaseRoverEnv:
             # the hook with `hasattr(env, "global_state")`.
             self.global_state = self._global_state
             self.global_state_dim = 2 * self.n_agents + 3 * self.n_pois
+            self.agent_global_state = self._agent_global_state
+            # Row i: rover i, then the other rovers in index order.
+            self._self_first = np.array([
+                [i, *(j for j in range(self.n_agents) if j != i)]
+                for i in range(self.n_agents)
+            ])
         # Abstract evaluation (no FLOPs): the declared width must be what is emitted.
         obs_shape = jax.eval_shape(lambda k: self.reset(k)[0], key).shape
         if obs_shape != (self.n_agents, self.observation_dim):
@@ -212,6 +222,20 @@ class BaseRoverEnv:
             (pois.position / size).reshape(-1),
             pois.remaining / pois.value,
         ])
+
+    def _agent_global_state(self, state):
+        """``(n_agents, global_state_dim)``: each rover's own copy of the
+        global state. Row i holds the values of ``_global_state``, with rover
+        i's position moved to the front and the other rovers' following in
+        index order, then the POI block unchanged. A policy shared by every
+        rover can then tell which position is its own; the information is the
+        global state's, reordered. Published as ``agent_global_state`` only
+        when the env is built with ``global_state=True``."""
+        global_state = self._global_state(state)
+        n = self.n_agents
+        rovers = global_state[: 2 * n].reshape(n, 2)[self._self_first]
+        pois = jnp.broadcast_to(global_state[2 * n:], (n, global_state.shape[0] - 2 * n))
+        return jnp.concatenate([rovers.reshape(n, 2 * n), pois], axis=-1)
 
     # ------------------------------------------------------------ dynamics
 

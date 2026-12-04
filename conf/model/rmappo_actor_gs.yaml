@@ -1,0 +1,15 @@
+# @package _global_
+# rmappo plus the rovers' actor reading the env's global state
+# (`params.actor_sees_global_state`): each rover's input is its own observation
+# followed by its own copy of the global state (rover positions, its own
+# first; POI positions; each POI's remaining budget / value), the information
+# the POI manager reads. No manager. Compare with rmappo (no global state in
+# the actor) and rmappo_manager (the manager acting on the same information)
+# to test whether that privileged information explains the manager's gain.
+# Needs an env group with `env.global_state: true` (the `_gs` groups).
+defaults:
+  - rmappo
+  - _self_
+
+params:
+  actor_sees_global_state: true

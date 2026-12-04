@@ -242,7 +242,11 @@ or `evaluate()`.
     `manager_masks_reward`, same section), and their `_critic_mask` twins
     `conf/model/rmappo_manager_critic_mask.yaml` and
     `conf/model/rmappo_manager_masks_reward_critic_mask.yaml` (plus
-    `critic_sees_manager_mask`, same section). Each stack rejects the other's
+    `critic_sees_manager_mask`, same section), and
+    `conf/model/rmappo_actor_gs.yaml` and
+    `conf/model/rmappo_manager_actor_gs.yaml` (`rmappo` /
+    `rmappo_manager` plus `actor_sees_global_state`: the rovers' actor reads
+    the global state, see the rmappo_jax section). Each stack rejects the other's
     groups with a `TypeError` before any results directory is created;
   - `conf/seeds/standard.yaml`;
   - `conf/hydra/launcher/joblib_auto.yaml`.
@@ -1025,7 +1029,8 @@ uv run python train.py algorithm=rmappo_jax env=rover_2a_3poi_c2_implicit_gs mod
       and without `manager_masks_reward`;
     - the flag without the manager raises;
     - the key chains are unchanged;
-    - both loaders refuse the other width, in both directions.
+    - both loaders refuse the other width, in both directions (the same
+      test covers `actor_sees_global_state`).
 
     `test_value_map.py`: the probe equals a host loop on `concat(gs,
     recorded mask)`; another mask changes the values (negative control); a
@@ -1034,7 +1039,8 @@ uv run python train.py algorithm=rmappo_jax env=rover_2a_3poi_c2_implicit_gs mod
 - **Order within a step** (`trainer._env_step`): global state from the true
   state → the manager samples a mask → the rovers' observation is rebuilt
   under it → the rovers act on that observation, which is what `Transition.obs`
-  stores.
+  stores (followed by each rover's global state under
+  `actor_sees_global_state`, see below).
 - **Training:** a feedforward actor and critic (`manager_config`: the run's
   config with `use_recurrent_policy: false`), trained on the team reward by
   the same `mappo.ppo_update` as one agent per env, from the same rollouts,
@@ -1131,6 +1137,79 @@ uv run python train.py algorithm=rmappo_jax env=rover_2a_3poi_c2_implicit_gs mod
     it. The replay scripts are not
     in the repository.
 
+**The rovers' actor reads the global state (`params.actor_sees_global_state`,
+added 2026-12-04; not on-policy's).** Model groups `rmappo_actor_gs`
+(`rmappo` plus the flag) and `rmappo_manager_actor_gs` (`rmappo_manager`
+plus the flag).
+```
+uv run python train.py env=rover_2a_3poi_c2_implicit_gs model=rmappo_actor_gs trial_id=0
+```
+- **Purpose:** to test whether the POI manager's privileged information
+  explains its gain. The manager reads the global state (rover positions, POI
+  positions, budgets); the rovers' observation has no budgets and no POI
+  values. With the flag the rovers read that same global state.
+  - Without a manager (`rmappo_actor_gs`): the information without the
+    manager.
+  - With a manager (`rmappo_manager_actor_gs`): what the manager adds once
+    the rovers already have the information.
+  - Both runs go beside `rmappo` and `rmappo_manager` in the same `_gs`
+    results directories.
+- **Input:** each rover's own 16-wide observation followed by its own copy of
+  the global state, width `obs_dim + 2A + 3P` (29 on
+  `rover_2a_3poi_c2_implicit_gs`).
+  - The copy is `env.agent_global_state(state)` `(A, gs_dim)`: the global
+    state's values with that rover's position first, then the other rovers'
+    in index order, then the POI block unchanged (see the rover section's
+    Global state). Without the reordering, rovers sharing one network could
+    not tell which position is their own. With one rover it is the global
+    state itself.
+  - The observation is kept because the global state has no heading, and
+    steering needs the heading-relative sectors.
+  - Caveat for reading the results: the heading is in neither part, so
+    using an absolute position (e.g. "drive to POI 2") means relating the
+    global state to the sectors.
+  - With a manager, the observation part is the manager's masked one, while
+    the global-state part shows every POI, hidden or not.
+- **One definition:** `trainer.actor_input_fn(config, env)` (the input from
+  the observation and the env state) and `trainer.actor_input_dim(config,
+  env)`.
+  - Used by collection, evaluation, `view()` (`RecurrentViewPolicy`, and
+    through it `ManagedViewPolicy`) and the parameter reload.
+  - Collection stores the input as `Transition.obs`, so the PPO update reads
+    it unchanged.
+  - The view policies build it from the decision's env state. Calling one
+    without the state raises.
+- **Config, resume and launch.**
+  - `validate` requires the env's `agent_global_state` hook
+    (`env.global_state: true`).
+  - Not in `run.META_FIELDS`, as for `critic_sees_manager_mask`. It changes
+    the actor's input width, so the load shape check refuses a file trained
+    under the other value, in both directions.
+  - The launch prints `actor input=<width> | actor sees global state: on
+    (observation 16 + global state <gs_dim>, own position first)` or `off`.
+- **Smoke-verified 2026-12-04** (CPU, `rover_2a_3poi_c2_implicit_gs`, both
+  model groups, through `train.py`): trains 2 updates, resumes a third with
+  `checkpoint=true`, evaluates and renders every figure. No training result.
+- **Tests:**
+  - `test_actor_global_state.py` (13 tests):
+    - `agent_global_state` puts each rover's position first, keeps the POI
+      block, equals the global state with one rover, and exists only under
+      `global_state: true`;
+    - the flag without the hook raises;
+    - with and without the flag × manager × model type: the actor's input
+      layer width, the stored input rebuilt from the rollout's first state
+      (the masked observation under a manager), a first-minibatch ratio of
+      1, finite evaluation;
+    - two states that differ only in one POI's budget give the same
+      observation but different actions with the flag, identical ones
+      without it (the negative control);
+    - the view policies equal a host loop on `concat(observation, agent
+      global state)`, with and without a manager, and raise without the env
+      state.
+  - The load test in `test_poi_manager.py` covers both input-widening flags.
+  - `test_value_map.py`: `view()` writes every figure, with and without a
+    manager.
+
 **Before comparing with `mappo_jax`:** a gap mixes hyperparameters with
 implementation. On groups that do not set `n_steps` (all rover groups) the
 batch is 200 × 32 = 6,400 env steps against `mappo_jax`'s 1048 × 32 = 33,536,
@@ -1164,7 +1243,7 @@ group was renamed to `rover_4a_2poi_c2` on 2026-11-19) checks that
 `rollout_view_policy` + `RecurrentViewPolicy` reproduce an independent
 functional rollout (both model types), reset the GRU between episodes, stop
 at early termination, and record no POI masks.
-`algorithms/tests/test_value_map.py` (30 tests, CPU, untrained networks)
+`algorithms/tests/test_value_map.py` (32 tests, CPU, untrained networks)
 covers the critic value maps:
 - `CriticProbe.along` equals an independent host loop through the critic's
   apply function, with ValueNorm undone and a per-rover head averaged. It is
@@ -1186,6 +1265,8 @@ covers the critic value maps:
   likely ones), and `mappo_jax`.
 - A critic that reads the POI mask (`critic_sees_manager_mask`, 3 tests):
   see that bullet in the manager section.
+- An actor that reads the global state (`actor_sees_global_state`, 2 tests):
+  `view()` writes every figure, with and without a manager.
 
 **Smoke-verified 2026-10-27** on `rover_2poi_c2` (`trial_id=smoke`): train,
 resume and evaluate; eval 2.00 of 2 by 128k steps; 0.02 s collection / 0.09 s
@@ -1231,7 +1312,11 @@ A pure-JAX, physics-free 2D multi-rover world. Rovers steer; points of interest
     [0, 1]. The attributes exist only under the flag, because both stacks
     detect the hook with `hasattr` (`mappo_jax.trainer.global_state_fn`). The
     critic of both stacks then reads it, every POI included, hidden or not.
-    The `rmappo_jax` POI manager requires it. It is not in the results path,
+    The `rmappo_jax` POI manager requires it. The flag also publishes
+    `agent_global_state(state)` `(A, gs_dim)` (added 2026-12-04): each
+    rover's own copy, the same values with that rover's position first and
+    the other rovers' in index order, read by the `rmappo_jax` actor under
+    `actor_sees_global_state`. It is not in the results path,
     so the flag has its own groups: **`<parent>_gs` (56 groups, 2026-11-16)**
     inherits `<parent>` and sets only `global_state: true`. Each composes to
     exactly its parent's config plus that key, and shares its parent's
@@ -2057,7 +2142,9 @@ A pure-JAX, physics-free 2D multi-rover world. Rovers steer; points of interest
   the tests on old names were moved to `rover_4a_2poi_c2` and
   `rover_4a_4poi_c1234` and pass. The whole of `algorithms/tests` then gave
   361 passed and 3 failed in 7.7 min: this label test and the two
-  `test_reward_base.py` cases below).
+  `test_reward_base.py` cases below. On 2026-12-04, with the
+  `actor_sees_global_state` tests, 377 passed and the same 3 failed, in 8.4
+  min).
   `algorithms/tests/test_reward_base.py` (12 tests, CPU; since commit
   `c065da8` (2026-11-17) the two `_hidden` cases of
   `test_the_base_config_builds_the_unordered_group` fail. The base env keeps
