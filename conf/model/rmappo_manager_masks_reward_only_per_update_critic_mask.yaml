@@ -1,0 +1,12 @@
+# @package _global_
+# rmappo_manager_masks_reward_only_per_update plus the rovers' critic reading
+# the update's mask (`params.critic_sees_manager_mask`): V(s, mask), so the
+# critic knows which POIs pay during this update. The gate changes from one
+# update to the next, so without it the critic's targets shift with every
+# draw. In view() (the true task) the critic gets the all-shown mask.
+defaults:
+  - rmappo_manager_masks_reward_only_per_update
+  - _self_
+
+params:
+  critic_sees_manager_mask: true

@@ -21,6 +21,15 @@ def _run_on_cpu():
         yield
 
 
+# What the manager's mask acts on, by name:
+# (manager_masks_observation, manager_masks_reward). Both off is rejected.
+MASK_MODES = {
+    "observation": (True, False),
+    "both": (True, True),
+    "reward_only": (False, True),
+}
+
+
 def test_bernoulli_matches_joint_distribution_and_entropy():
     probabilities = np.array([0.2, 0.5, 0.8])
     masks = np.array(list(itertools.product([False, True], repeat=3)))
@@ -121,19 +130,24 @@ def _with_manager_bias(train_state, bias):
     )
 
 
-@pytest.mark.parametrize("masks_reward", [False, True])
-def test_manager_masks_the_reward_in_training_only(masks_reward):
-    """Under `manager_masks_reward` a POI the manager hides pays nothing during
-    collection, and both learners train on that gated reward. Evaluation stays
-    ungated. Every POI's disc covers the arena, so both rovers meet every
-    coupling on every step (each POI pays 0.1). The manager's head hides POI
-    1 on every step (logit about -20)."""
+@pytest.mark.parametrize("mode", MASK_MODES)
+def test_manager_masks_the_reward_in_training_only(mode):
+    """Under `manager_masks_reward` a POI the manager hides is left out of the
+    rovers' reward during collection, while the team reward G and the
+    manager's reward stay unmasked (the manager cannot raise its own return
+    by masking). Evaluation stays ungated. Under `manager_masks_observation`
+    the rovers act on the masked observation; without it (reward only) on the
+    unmasked one. Every POI's disc covers the arena, so both rovers meet
+    every coupling on every step (each POI pays 0.1). The manager's head
+    hides POI 1 on every step (logit about -20)."""
+    masks_observation, masks_reward = MASK_MODES[mode]
     env = load_rover_env(
         "rover_2a_3poi_c2_implicit_gs",
         overrides=["env.max_steps=5", "env.pois.radius=30"],
     )
     config = RMAPPOConfig(
-        use_poi_manager=True, manager_masks_reward=masks_reward,
+        use_poi_manager=True, manager_masks_observation=masks_observation,
+        manager_masks_reward=masks_reward,
         use_recurrent_policy=False, n_envs=2, n_steps=5, n_total_steps=10,
         n_epochs=1, n_minibatches=1, hidden_size=8, n_eval_episodes=2,
     )
@@ -146,13 +160,26 @@ def test_manager_masks_the_reward_in_training_only(masks_reward):
     np.testing.assert_array_equal(
         manager_traj.action[..., 0, :], [[[True, False, True]] * 2] * 5
     )
-    # Gated, POI 1 pays nothing; ungated (negative control), all three pay.
-    expected = 0.2 if masks_reward else 0.3
-    np.testing.assert_allclose(rover_traj.team_reward, expected, rtol=1e-5)
-    np.testing.assert_allclose(rover_traj.reward, expected, rtol=1e-5)
-    np.testing.assert_allclose(manager_traj.reward[..., 0], rover_traj.team_reward)
-    # Evaluation takes the same mask, which hides POI 1 only from the rovers:
-    # 3 POIs x 0.1 x 5 steps either way.
+    # The rovers' pay: masked, POI 1 is left out; unmasked (the negative
+    # control), all three pay.
+    np.testing.assert_allclose(rover_traj.reward, 0.2 if masks_reward else 0.3, rtol=1e-5)
+    # The world and the manager are never masked: G and the manager's reward
+    # are all three POIs' payouts in every mode.
+    np.testing.assert_allclose(rover_traj.team_reward, 0.3, rtol=1e-5)
+    np.testing.assert_allclose(manager_traj.reward[..., 0], 0.3, rtol=1e-5)
+    # What the rovers acted on at the first step: the masked observation under
+    # `manager_masks_observation`, the unmasked one without it.
+    v_observe = jax.vmap(env.observe)
+    shown = jnp.broadcast_to(jnp.asarray([True, False, True]), (2, env.n_pois))
+    masked = v_observe(state.env_state, shown)
+    unmasked = v_observe(state.env_state)
+    # Negative control: hiding POI 1 changes what the rovers sense.
+    assert not np.allclose(masked, unmasked)
+    np.testing.assert_allclose(
+        rover_traj.obs[0], masked if masks_observation else unmasked, atol=1e-6
+    )
+    # Evaluation takes the same mask, which can only hide POI 1 from the
+    # rovers: 3 POIs x 0.1 x 5 steps in every mode.
     np.testing.assert_allclose(
         float(eval_fn(state.train_state, jax.random.PRNGKey(1))), 1.5, rtol=1e-5
     )
@@ -166,6 +193,31 @@ def test_manager_masks_reward_needs_the_manager():
     )
     with pytest.raises(ValueError, match="needs use_poi_manager"):
         validate(config, env)
+
+
+def test_manager_that_masks_nothing_raises():
+    """With both `manager_masks_observation` and `manager_masks_reward` off,
+    the manager's mask would act on nothing. Either key alone validates."""
+    env = load_rover_env("rover_2a_3poi_c2_implicit_gs")
+    base = dict(
+        n_envs=1, n_steps=1, n_total_steps=1, use_recurrent_policy=False,
+        use_poi_manager=True,
+    )
+    with pytest.raises(ValueError, match="acts on nothing"):
+        validate(
+            RMAPPOConfig(
+                **base, manager_masks_observation=False, manager_masks_reward=False
+            ),
+            env,
+        )
+    for masks_observation, masks_reward in MASK_MODES.values():
+        validate(
+            RMAPPOConfig(
+                **base, manager_masks_observation=masks_observation,
+                manager_masks_reward=masks_reward,
+            ),
+            env,
+        )
 
 
 def test_manager_initial_show_bias():
@@ -184,10 +236,12 @@ def test_manager_initial_show_bias():
     assert np.asarray(mask).all()
 
 
-def test_view_records_manager_masks_in_evaluation_order(tmp_path):
+@pytest.mark.parametrize("masks_observation", [True, False], ids=["masked", "reward_only"])
+def test_view_records_manager_masks_in_evaluation_order(masks_observation, tmp_path):
     """`view()`'s manager policy: the manager's most likely mask from the
-    global state, the observation rebuilt under it, then the rovers' GRU, the
-    mask of every step recorded in `Trajectory.poi_masks`."""
+    global state, the observation rebuilt (under the mask when
+    `manager_masks_observation`, unmasked otherwise), then the rovers' GRU,
+    the mask of every step recorded in `Trajectory.poi_masks` either way."""
     import matplotlib
 
     matplotlib.use("Agg")
@@ -201,13 +255,19 @@ def test_view_records_manager_masks_in_evaluation_order(tmp_path):
     config = RMAPPOConfig(
         use_poi_manager=True, use_recurrent_policy=True, n_envs=1, n_steps=2,
         n_total_steps=2, data_chunk_length=2, hidden_size=8,
+        manager_masks_observation=masks_observation,
+        # The view never gates the reward; the reward key only keeps the
+        # reward-only config valid.
+        manager_masks_reward=not masks_observation,
     )
     ts = make_train(config, env)[0](jax.random.PRNGKey(0)).train_state
     # POI 1 hidden, POIs 0 and 2 shown, at every step.
     ts = _with_manager_bias(ts, [3.0, -3.0, 3.0])
 
     key = jax.random.PRNGKey(4)
-    traj = rollout_view_policy(env, ManagedViewPolicy(ts, env, config), key)
+    policy = ManagedViewPolicy(ts, env, config)
+    assert policy.masks_observation is masks_observation
+    traj = rollout_view_policy(env, policy, key)
     n_steps = traj.actions.shape[0]
     assert n_steps == env.max_steps
     assert traj.poi_masks.shape == (n_steps, env.n_pois)
@@ -229,14 +289,16 @@ def test_view_records_manager_masks_in_evaluation_order(tmp_path):
         if t == 0:
             # Negative control: hiding POI 1 changes what the rovers sense.
             assert not np.allclose(masked, env.observe(state))
+        sensed = masked if masks_observation else env.observe(state)
         action, _, hidden = actor_step(
-            ts.actor_ts.apply_fn, ts.actor_ts.params, masked[None], hidden,
+            ts.actor_ts.apply_fn, ts.actor_ts.params, sensed[None], hidden,
             jnp.ones((1,)), jax.random.PRNGKey(0), False, deterministic=True,
         )
         np.testing.assert_allclose(traj.actions[t], action[0], atol=1e-6)
         _, state, _, _, _, _ = env.step(state, action[0])
 
-    path = save_figure(plot_poi_masks(env, traj, "test"), tmp_path / "masks.png")
+    fig = plot_poi_masks(env, traj, "test", masks_observation=masks_observation)
+    path = save_figure(fig, tmp_path / "masks.png")
     assert path.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
 
 
@@ -253,18 +315,20 @@ def test_critic_sees_manager_mask_needs_the_manager():
         validate(config, env)
 
 
-@pytest.mark.parametrize("masks_reward", [False, True], ids=["observation", "reward"])
+@pytest.mark.parametrize("mode", MASK_MODES)
 @pytest.mark.parametrize("recurrent", [False, True], ids=["mappo_mlp", "rmappo"])
 @pytest.mark.parametrize("sees_mask", [False, True], ids=["V(s)", "V(s,mask)"])
-def test_the_rovers_critic_reads_the_managers_mask(sees_mask, recurrent, masks_reward):
+def test_the_rovers_critic_reads_the_managers_mask(sees_mask, recurrent, mode):
     """Under `critic_sees_manager_mask` the rovers' critic reads the global
     state followed by the step's mask, in collection and in the rollout's
     bootstrap value; the manager's own critic keeps the global state alone.
     The flag off is the negative control. The manager hides POI 1 on every
     step (head biases 20, -20, 20)."""
+    masks_observation, masks_reward = MASK_MODES[mode]
     env = load_rover_env("rover_2a_3poi_c2_implicit_gs", overrides=["env.max_steps=5"])
     config = RMAPPOConfig(
         use_poi_manager=True, critic_sees_manager_mask=sees_mask,
+        manager_masks_observation=masks_observation,
         manager_masks_reward=masks_reward, use_recurrent_policy=recurrent,
         n_envs=2, n_steps=6, n_total_steps=12, n_epochs=1, n_minibatches=1,
         data_chunk_length=3, hidden_size=8, n_eval_episodes=2,

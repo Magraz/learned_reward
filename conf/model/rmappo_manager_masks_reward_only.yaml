@@ -1,0 +1,24 @@
+# @package _global_
+# rmappo_manager_masks_reward without the observation mask
+# (`params.manager_masks_observation: false`): the manager's mask gates only
+# what the rovers are paid in training. The rovers sense every POI; a POI the
+# manager hides is left out of their reward, so they are paid only by the
+# shown POIs. The world is not masked: every POI pays into the team reward G
+# and drains its budget, and the manager trains on G.
+# The reward-only arm of the ablation beside rmappo_manager (observation only)
+# and rmappo_manager_masks_reward (both).
+# Expected: the rovers never see the mask and the world ignores it, so the
+# mask changes nothing within an episode and the manager's return G does not
+# depend on it. The manager then has no learning signal, and the entropy
+# bonus should drift every POI toward being shown half the time
+# (manager_pois_shown toward half the number of POIs): random dropout of the
+# rovers' pay.
+# Evaluation (reward, reward_base) and view are ungated and unmasked, so the
+# manager has no effect on them.
+# Needs an env group with `env.global_state: true`, as rmappo_manager does.
+defaults:
+  - rmappo_manager_masks_reward
+  - _self_
+
+params:
+  manager_masks_observation: false

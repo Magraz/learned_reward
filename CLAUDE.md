@@ -8,6 +8,8 @@ Avoid abbreviating terms, and if you are going to use an abbreviation, explain i
 
 When analyzing results, explain to me the quantities that are being logged, their meaning as well as why use them.
 
+Avoid overtesting, if creating tests these should be separated into unit tests (test one functionality) and integral tests (test a set of functionalities that need each other to work).
+
 ## Repository state (re-initialized 2026-10-30)
 
 This repository was re-initialized on 2026-10-30 as one commit
@@ -123,6 +125,20 @@ renders; `mappo_jax` with `model=mlp` trains and renders.
     used-up-visible version.
 
   Not smoke-run or tested after the change (the author's request).
+- **Every `manager_masks_reward` run on disk predates the unmasked manager
+  reward (2026-12-07).** That day the reward mask changed from "a hidden POI
+  pays nothing and keeps its budget; both learners train on the gated reward"
+  to "only the rovers' pay is masked; the world drains as usual and the
+  manager trains on the unmasked G" (see the rmappo_jax manager section).
+  - Affected: 570 trials, i.e. 57 result folders of 10 trials under
+    `rmappo_manager_masks_reward` and `rmappo_manager_masks_reward_critic_mask`,
+    in the `_gs` groups of the grid and implicit families (found
+    2026-12-07).
+  - The results were left in place (the author's choice). So:
+    - `checkpoint=true` skips those runs as finished: move them before
+      retraining the two groups;
+    - `evaluate=true` and `view=true` are not affected, because evaluation
+      never masks the reward.
 - **`rover_6a_6poi_c3` moved to two rings (2026-11-05).** Before: six POIs at
   rate 0.1 on one radius-3.5 ring in a 10×10 arena. Now: a 14×14 arena
   centred on (7, 7), three slow POIs (0.01) on an inner radius-2.5 ring and
@@ -237,12 +253,20 @@ or `evaluate()`.
   - `conf/model/mlp.yaml` (`mappo_jax`), `conf/model/{rmappo,mappo_mlp}.yaml`
     and their `_diffrew` twins (`rmappo_jax`; the twins also set
     `env.reward.mode: difference_rewards`), and `conf/model/rmappo_manager.yaml`
-    (`rmappo` plus the POI manager, see the rmappo_jax section), and
+    (`rmappo` plus the POI manager masking the observation, see the
+    rmappo_jax section), and
     `conf/model/rmappo_manager_masks_reward.yaml` (`rmappo_manager` plus
-    `manager_masks_reward`, same section), and their `_critic_mask` twins
-    `conf/model/rmappo_manager_critic_mask.yaml` and
-    `conf/model/rmappo_manager_masks_reward_critic_mask.yaml` (plus
+    `manager_masks_reward`, same section), and
+    `conf/model/rmappo_manager_masks_reward_only.yaml`
+    (`rmappo_manager_masks_reward` with `manager_masks_observation: false`:
+    the mask gates the reward only, same section), and their `_critic_mask`
+    twins `conf/model/rmappo_manager_critic_mask.yaml`,
+    `conf/model/rmappo_manager_masks_reward_critic_mask.yaml` and
+    `conf/model/rmappo_manager_masks_reward_only_critic_mask.yaml` (plus
     `critic_sees_manager_mask`, same section), and
+    `conf/model/rmappo_manager_masks_reward_only_per_update.yaml` and its
+    `_critic_mask` twin (`manager_action_resolution: per_update`: a bandit
+    rewarded by the rovers' learning progress, same section), and
     `conf/model/rmappo_actor_gs.yaml` and
     `conf/model/rmappo_manager_actor_gs.yaml` (`rmappo` /
     `rmappo_manager` plus `actor_sees_global_state`: the rovers' actor reads
@@ -631,7 +655,8 @@ is the rover domain.
   episode and stops at termination or truncation. `README.md` has the command.
   With the `rmappo_jax` POI manager it also writes
   `manager_masks_seed<k>.png` per episode and prints
-  `<path> (shown: P0 94%, ...)` (see the manager section). That line
+  `<path> (shown: P0 94%, ...)` (`(gate open: ...)` when the mask gates only
+  the reward; see the manager section). That line
   deliberately avoids `(return`, which `scripts/view_results.sh` parses.
   Every run also gets the critic value maps (next bullet).
   - **Where (`view_dir`, added 2026-11-30).** A top-level key of
@@ -922,7 +947,8 @@ uv run python train.py algorithm=rmappo_jax env=rover_2poi_c2 model=mappo_mlp tr
 
 **Learned POI manager (`manager.py`, added 2026-11-16; not on-policy's).**
 `params.use_poi_manager: true` (model group `rmappo_manager`) adds a learner
-that decides, every step, which POIs every rover senses.
+that draws, every step, a show/hide mask over the POIs. Two keys set what the
+mask acts on (next bullets).
 ```
 uv run python train.py algorithm=rmappo_jax env=rover_2a_3poi_c2_implicit_gs model=rmappo_manager trial_id=0
 ```
@@ -931,42 +957,258 @@ uv run python train.py algorithm=rmappo_jax env=rover_2a_3poi_c2_implicit_gs mod
   otherwise and with `use_proper_time_limits`.
 - **Action:** one independent Bernoulli show/hide output per POI, with
   `n_pois` logits and no enumerated pattern table or eight-POI cap.
-  The binary mask goes to every rover through
-  `env.observe(state, poi_mask)`, on top of the POIs' own hiding flags. Hidden
-  POIs still pay; only the observation changes, unless
-  `manager_masks_reward` (next bullet).
+- **What the mask acts on (2026-12-07): one key per target**, each on its own
+  (the author's design: the keys build on each other).
+
+  | `manager_masks_observation` | `manager_masks_reward` | the mask | model group |
+  |---|---|---|---|
+  | true (default) | false (default) | hides POIs from the rovers | `rmappo_manager` |
+  | true | true | hides POIs and gates what the rovers are paid in training | `rmappo_manager_masks_reward` |
+  | false | true | gates what the rovers are paid in training, nothing else | `rmappo_manager_masks_reward_only` |
+  | false | false | rejected: `ValueError` "acts on nothing" | |
+
+  - The table's last row is checked in `manager.validate_manager`.
+  - The two existing groups kept their names. `rmappo_manager` kept its
+    meaning; `rmappo_manager_masks_reward` changed what the manager trains
+    on the same day (next bullet), so its runs on disk no longer match it
+    (see Loose ends).
+  - Before 2026-12-07, `manager_masks_reward` alone meant "the observation
+    and the reward", and there was no key for the observation.
+- **Masking the observation (`params.manager_masks_observation`, default
+  `true`, added 2026-12-07; set explicitly in `rmappo_manager`).**
+  - The binary mask goes to every rover through
+    `env.observe(state, poi_mask)`, on top of the POIs' own hiding flags.
+    By itself it changes only the observation: hidden POIs still pay.
+  - It applies in collection, evaluation and `view()`, through
+    `manager.observe_with_manager(..., mask_observation=)`.
+  - Off, that function returns the unmasked observation. The manager still
+    decides every step, so its key use and its transition do not depend on
+    the key.
+  - The default `true` is the manager's behaviour before the key existed, so
+    every config that builds `RMAPPOConfig(use_poi_manager=True)` directly
+    (the tests) kept its meaning.
+  - It is not in `run.META_FIELDS`, for the reason given under the reward
+    key.
 - **Masking the reward (`params.manager_masks_reward`, added 2026-11-20; model
-  group `rmappo_manager_masks_reward`).** During training the mask also gates
-  the reward: collection steps the env as `env.step(state, actions,
+  group `rmappo_manager_masks_reward`).** During training the mask gates what
+  the rovers are paid: collection steps the env as `env.step(state, actions,
   poi_mask)`.
-  - A hidden POI is inactive, like a locked one: it pays nothing, and so no
-    `D_i` either, and keeps its budget. While it has budget, POIs ordered
-    after it stay locked.
-  - Both learners' rewards come from that step's `info`, so the rovers and
-    the manager both train on the gated team reward.
+  - **Since 2026-12-07 only the rovers' pay is masked** (the author's
+    choice). A hidden POI's payout is left out of every rover's shared
+    reward and difference reward `D_i`.
+    - The world is not masked: the POI still pays into the team reward G
+      and drains its budget, and POIs ordered after it unlock on time.
+    - The rovers train on `step`'s per-rover reward, masked. The manager
+      trains on `info["task_reward"]`, the unmasked G, the quantity
+      evaluation scores.
+    - So the manager can raise its own return only by changing what the
+      rovers do (through the observation mask), never by masking. Trained
+      on the masked reward, its objective would be one it controls directly
+      (the author's concern: it would game it).
+    - Rejected alternative: keep the hidden POI's budget and credit the
+      manager with what it would have paid. That is exploitable: hiding the
+      POI the rovers sit on credits the manager every step while the budget
+      never drains, so its return could exceed the POI's value.
+    - The logged `mean_reward` (rollout mean of G) is now unmasked too.
+  - **Before 2026-12-07** a hidden POI was inactive, like a locked one: it
+    paid nothing (no `D_i` either) and kept its budget, so POIs ordered after
+    it stayed locked. Both learners trained on that gated team reward. Every
+    run on disk under this key was trained that way (see Loose ends).
   - **Evaluation and `view()` stay ungated** (the author's choice), so
     `reward` and `reward_base` compare with the other arms. There the mask
-    hides POIs from the observation only, through the same
-    `observe_with_manager`. The gated training reward and the ungated
-    `reward` therefore score different dynamics, and a gap between them is
-    expected.
+    acts only on the observation, and only under
+    `manager_masks_observation`, through the same `observe_with_manager`.
+    The gated training reward and the ungated `reward` therefore score
+    different dynamics, and a gap between them is expected.
   - It requires `use_poi_manager` (`trainer.validate` raises otherwise).
     With the flag off, collection traces exactly the code it did before.
   - Like the manager's other settings it is not in `run.META_FIELDS`, so a
     resume does not check it. Adding it would change the record's shape, and
     every existing `rmappo_jax` checkpoint would then refuse to resume.
-  - The launch prints `masks reward: on (training only; evaluation ungated)`
-    or `off` on the `poi_manager=on` line.
+  - The launch prints both keys on the `poi_manager=on` line:
+    `masks observation: on|off | masks reward: on (training only; evaluation
+    ungated)|off`.
   - Smoke-verified 2026-11-20 (CPU, `rover_2a_3poi_c2_implicit_gs`, 2 updates
     plus 1 resumed): trains, resumes, evaluates and renders. No training
     result.
   - Tests: `test_poi_manager.py` puts every POI's disc over the whole arena
     and gives the head biases (20, −20, 20), so the manager hides POI 1 on
-    every step. With the flag, collection pays 0.2 per step; without it,
-    0.3 (the negative control). Evaluation returns 1.5 either way.
-    `test_rover_env.py` covers a masked POI paying no one and keeping its
-    budget, the lock it keeps on later POIs, and an all-true mask equalling
-    no mask over a jitted episode.
+    every step.
+    - The test runs in the three modes of the table (observation, both,
+      reward only).
+    - The rovers are paid 0.2 per step with the reward key and 0.3 without
+      it (the negative control). The team reward G and the manager's reward
+      are 0.3 in every mode. Evaluation returns 1.5 in every mode.
+    - The rovers' stored first observation is the masked one under
+      `manager_masks_observation` and the unmasked one without it; the two
+      differ (the negative control).
+    - `test_rover_env.py`:
+      - a masked POI is left out of the shared and difference rewards, while
+        G, its payout, its budget, the state and the observation equal the
+        unmasked step's;
+      - a masked POI that runs out still unlocks the POIs ordered after it;
+      - over a jitted episode with a random mask every step, the world
+        (states, observations, G, payouts, termination) equals the unmasked
+        episode's, and the shared reward is the shown POIs' payouts;
+      - an all-true mask equals no mask.
+- **The reward-only arm (`rmappo_manager_masks_reward_only`, added
+  2026-12-07).** The rovers sense every POI and are paid only by the shown
+  ones; the world and the manager's reward G are unmasked. It is the
+  reward-only control of the ablation beside `rmappo_manager` (observation
+  only) and `rmappo_manager_masks_reward` (both).
+  - **Expected behaviour (not yet measured).**
+    - The rovers never see the mask and the world ignores it, so the mask
+      changes nothing within an episode, only what the rovers are paid.
+    - The manager trains on the unmasked G, which its mask cannot change
+      here. Its policy gradient is therefore zero in expectation (noise
+      only), and the entropy bonus should push every POI toward being shown
+      half the time: `manager_pois_shown` toward P/2, i.e. random dropout of
+      the rovers' pay.
+    - Its mask can only change the rovers' learning across updates, which a
+      per-episode PPO return does not credit. The per-update manager (next
+      bullets) is rewarded for exactly that.
+    - (Earlier the same day the manager trained on the masked reward, where
+      it was expected to drift toward showing every POI that can pay. That
+      version was never trained.)
+  - **Evaluation and `view()`** are ungated and unmasked, so under this arm
+    the manager has no effect on `reward` or `reward_base`.
+  - **The `_critic_mask` twin** (`rmappo_manager_masks_reward_only_critic_mask`)
+    matters most here. The actor never sees the mask, so a critic without it
+    cannot tell a POI that paid nothing because it was gated from one the
+    rovers missed.
+  - **`view()`** still records the mask and draws `manager_masks_seed<k>.png`.
+    - `plot_poi_masks(..., masks_observation=False)` words it as the reward
+      gate: "opened the reward gate of" instead of "showed".
+    - Its footnote says that in the rendering the mask neither hides nor
+      gates anything.
+    - The printed line reads `(gate open: P0 100%, ...)`.
+    - `_view_rover` reads the setting from the view policy's
+      `masks_observation` attribute (`ManagedViewPolicy`).
+  - **Smoke-verified 2026-12-07** (CPU, `rover_2a_3poi_c2_implicit_gs`, both
+    groups, through `train.py`):
+    - trains 2 updates and resumes a third with `checkpoint=true`;
+    - evaluates and renders every figure;
+    - the launch line reads `masks observation: off | masks reward: on`;
+    - `rmappo_manager` and `rmappo_manager_masks_reward` print what they did
+      before;
+    - both keys off raises before any results directory is created.
+
+    No training result.
+  - **Tests** (`test_poi_manager.py`):
+    - the three modes of the reward test above;
+    - both keys off raises, and each mode of the table validates;
+    - the view policy under both values of `manager_masks_observation`
+      equals a host loop that feeds the rovers the masked or the unmasked
+      observation, the recorded masks being the manager's either way;
+    - the critic-mask test runs in all three modes.
+- **The per-update manager (`params.manager_action_resolution`, added
+  2026-12-07; model groups `rmappo_manager_masks_reward_only_per_update` and
+  its `_critic_mask` twin).** When the manager decides and what it learns
+  from.
+  - `"per_step"` (the default, set explicitly in `rmappo_manager`): everything
+    above. Every existing group is `per_step`.
+  - `"per_update"`: a teacher, as in teacher-student curriculum learning
+    (Matiisen et al. 2017).
+    - Why: with the reward key alone, the mask changes only what the rovers
+      learn, and a per-step return never credits that (see the reward-only
+      arm). The per-update manager is rewarded for the rovers' learning
+      directly.
+    - Learner: a context-free bandit, one Bernoulli show logit per POI and
+      no input (`manager.ProgressManagerState`), with its own Adam.
+    - One mask per update (the author's choice), drawn before the rollout
+      and applied to every env and step of it, through the same two mask
+      keys (both allowed, the author's choice).
+  - **The loop, update k** (`trainer.collect_fn` / `update_fn`):
+    1. `draw_update_mask` draws m_k with `fold_in(rng, 3)`, which does not
+       advance the rovers' key chain. The scan carries m_k as
+       `(n_envs, P)`, and each step uses it for the reward gate, the
+       observation and the critic's mask column, each only under its key.
+    2. The rovers' PPO update, unchanged.
+    3. Progress r_k = J(after) − J(before). J is `eval_fn`: the
+       deterministic evaluation return on the true task (unmasked, ungated,
+       `n_eval_episodes` episodes). Both calls use `fold_in(update_rng, 3)`,
+       so both start from the same spawns and spawn noise cancels (the
+       author's choice).
+    4. `progress_manager_update`: REINFORCE (policy gradient).
+       - The advantage is r_k − b, where b is the bias-corrected moving
+         average of r_0..r_{k−1} (`manager_progress_baseline_decay`, 0.9).
+         At the first update b = r_0, so the advantage is 0.
+       - The loss is −advantage · log π(m_k) − `ent_coef` · H(π), with H the
+         entropy; then one Adam step.
+  - **Hyperparameters.**
+    - `manager_update_lr` (0.05): Adam moves a logit by about this much per
+      update, so 0.05 allows about 78 logit units over the ~1,560 updates of
+      a 1e7-step run. The rovers' 5e-4 would allow 0.8, too slow to leave
+      the start. Untuned.
+    - Reused: `manager_init_bias` (initial logits; 3.0 = 95% shown) and
+      `ent_coef` (0.01).
+    - None of the three manager keys is in `run.META_FIELDS`.
+  - **Logged every update** (next to the rovers' losses):
+    - `manager_progress`: r_k, the reward;
+    - `manager_progress_baseline`: b;
+    - `manager_advantage`: r_k − b, what moves the logits;
+    - `manager_eval_before` / `manager_eval_after`: J before and after,
+      i.e. an evaluation curve with one point per update. Each update has
+      its own spawns, so consecutive updates' values are not comparable
+      point by point;
+    - `manager_loss`, `manager_dist_entropy` (nats; ln 2 = 0.69 per POI is
+      uniform);
+    - `manager_pois_shown`: how many POIs m_k shows;
+    - per POI k, `manager_show_prob_<k>` (the probability m_k was drawn
+      from) and `manager_shown_<k>` (m_k's bit): the curriculum over
+      training.
+  - **Evaluation and view.**
+    - `_eval_act` uses the manager only per step, so under `per_update`,
+      evaluation (`reward`, `reward_base` and the progress itself) is the
+      rovers alone on the true task.
+    - `view()` uses `RecurrentViewPolicy` and draws no mask figure. A
+      critic that reads the mask gets the all-shown mask there
+      (`RMAPPO_JAX_Runner._critic_input`).
+  - **Validation** (`trainer.validate`):
+    - an unknown resolution raises, with or without a manager;
+    - `per_update` without `use_poi_manager` raises;
+    - only `per_step` needs the env's global state, so `per_update` also
+      runs on groups without `_gs`.
+  - **Files.**
+    - The params file holds the logits; the train checkpoint holds the
+      logits' `TrainState` (Adam included) and the two baseline scalars.
+    - A file of the other resolution is refused by flax ("The target dict
+      keys and state dict keys do not match").
+  - **One observation rule:** `manager.masked_observation`, shared with the
+    per-step manager's `observe_with_manager`, which now takes `obs`. With
+    the observation key off, the rovers get the incoming observation
+    unchanged at either resolution.
+  - **Smoke-verified 2026-12-07** (CPU, `rover_2a_3poi_c2_implicit_gs`, both
+    groups, through `train.py`):
+    - trains 2 updates, resumes a third, evaluates and renders;
+    - the launch line ends `decides: per_update (bandit; ...)`;
+    - every series above has one value per update;
+    - the existing groups print `decides: per_step`;
+    - 0.67 s per update against 0.76-0.81 s for the per-step groups (the
+      per-step manager's own PPO update is gone; the two evaluations are
+      cheap). Both timings were taken while the test suite ran on the same
+      CPU.
+
+    No training result.
+  - **Tests** (`algorithms/tests/test_progress_manager.py`, 19, CPU):
+    - validation (the three rules above), and a train step on a group
+      without `_gs`;
+    - one mask for the whole rollout in the three mask modes: the rovers'
+      pay 0.2 / 0.3, G 0.3, the observation masked only under its key,
+      evaluation 1.5;
+    - the critic's stored input and bootstrap read the update's mask;
+    - an all-shown mask leaves the rovers' actions, rewards, observations
+      and key chain exactly those of a run without the manager. Negative
+      control: hiding a POI changes their rewards;
+    - `manager_progress` equals `eval_fn` after minus before, with the key
+      rebuilt as `update_fn` builds it;
+    - the bandit step: a positive advantage moves the logits toward the
+      mask and a negative one away (the negative control); the first
+      advantage is 0; the baseline is checked by hand; the logged
+      probabilities are the pre-step ones;
+    - the files restore the logits, Adam and the baseline; a per-step file
+      is refused (positive control: it loads under per step);
+    - `view()` writes no mask figure, with and without the critic mask.
 - **The rovers' critic reads the mask (`params.critic_sees_manager_mask`,
   added 2026-11-30; model groups `rmappo_manager_critic_mask` and
   `rmappo_manager_masks_reward_critic_mask`).**
@@ -1016,7 +1258,7 @@ uv run python train.py algorithm=rmappo_jax env=rover_2a_3poi_c2_implicit_gs mod
     model groups): trains 2 updates, resumes a third with
     `checkpoint=true`, evaluates and renders every figure. No training
     result.
-  - **Tests** (`test_poi_manager.py`, 10 cases plus the key test and the
+  - **Tests** (`test_poi_manager.py`, 14 cases plus the key test and the
     load test):
     - the critic's input layer is `gs_dim + P` wide with the flag and
       `gs_dim` without it;
@@ -1025,8 +1267,8 @@ uv run python train.py algorithm=rmappo_jax env=rover_2a_3poi_c2_implicit_gs mod
     - the stored values are the critic's on that input;
     - the bootstrap value reads the manager's mask;
     - one state with two masks gets two values;
-    - updates and evaluation stay finite, under both model types and with
-      and without `manager_masks_reward`;
+    - updates and evaluation stay finite, under both model types and in the
+      three mask modes (observation, both, reward only);
     - the flag without the manager raises;
     - the key chains are unchanged;
     - both loaders refuse the other width, in both directions (the same
@@ -1374,8 +1616,11 @@ A pure-JAX, physics-free 2D multi-rover world. Rovers steer; points of interest
 - **Contract** (the functional API above, serving evolutionary algorithms and
   RL alike): `step` takes no PRNG key (dynamics are deterministic).
   `step(state, actions, poi_mask=None)`: a `(P,)` bool mask, when given, gates
-  the reward. A POI where it is false pays nothing that step and keeps its
-  budget; the returned observation is never masked. It is passed to the
+  what the rovers are paid. `step`'s per-rover reward (shared or difference)
+  leaves out the payout of every POI where it is false. The world is not
+  masked: every POI pays into `info["task_reward"]` (G) and drains as without
+  it (since 2026-12-07; before, a masked POI paid nothing and kept its
+  budget). The returned observation is never masked. It is passed to the
   reward model only when given, as `observe(state, poi_mask)` does. Attributes
   `n_agents`, `n_pois`, `observation_dim`, `action_dim = 2`, `discrete = False`,
   `max_steps`, `world_size`, `world_diagonal`, `spawn_region`,
@@ -1428,10 +1673,12 @@ A pure-JAX, physics-free 2D multi-rover world. Rovers steer; points of interest
 - **Default reward** (`CouplingDepletionReward`), on post-move positions:
   - a POI is active when ≥ `coupling` rovers are within its radius (inclusive),
     its `remaining` budget is > 0, and it is unlocked (see Temporal coupling).
-    Given `step`'s `poi_mask` (the POI manager under `manager_masks_reward`),
-    it must also be shown: the reward model's `payable = unlocked & poi_mask`
-    feeds both `G` and the difference-reward counterfactual, while
-    `info["poi_unlocked"]` still reports the lock alone;
+    `step`'s `poi_mask` (the POI manager under `manager_masks_reward`) does
+    not change which POIs are active, their payouts or `G`. It only zeroes
+    the hidden POIs' payouts in what the rovers are paid
+    (`info["shared_reward"]`, and each POI's contribution to
+    `info["difference_rewards"]`). Without a mask the rovers' pay is computed
+    exactly as before;
   - an active POI pays `min(rate, remaining)` per step and its budget drops by
     that much; extra rovers add nothing;
   - budgets below 1e-6 snap to 0, so value 1.0 / rate 0.05 depletes in exactly
@@ -2144,7 +2391,10 @@ A pure-JAX, physics-free 2D multi-rover world. Rovers steer; points of interest
   361 passed and 3 failed in 7.7 min: this label test and the two
   `test_reward_base.py` cases below. On 2026-12-04, with the
   `actor_sees_global_state` tests, 377 passed and the same 3 failed, in 8.4
-  min).
+  min. On 2026-12-07, after the two mask keys and the unmasked manager
+  reward, 385 passed and the same 3 failed, in 8.5 min; later that day,
+  with the per-update manager's 19 tests, 404 passed and the same 3 failed,
+  in 9.0 min).
   `algorithms/tests/test_reward_base.py` (12 tests, CPU; since commit
   `c065da8` (2026-11-17) the two `_hidden` cases of
   `test_the_base_config_builds_the_unordered_group` fail. The base env keeps

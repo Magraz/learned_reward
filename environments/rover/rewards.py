@@ -19,9 +19,8 @@ def _payout(observed, pois, payable):
 
     ``observed`` is ``(..., P)``; leading axes broadcast, so one call also
     scores a batch of counterfactual counts. ``payable`` (P,) is
-    ``unlocked(pois)``, and-ed with the POI manager's mask when it gates the
-    reward; it does not depend on the rovers, so a counterfactual count
-    shares it.
+    ``unlocked(pois)``; it does not depend on the rovers, so a counterfactual
+    count shares it.
     """
     active = (observed >= pois.coupling) & (pois.remaining > 0) & payable
     return active, jnp.where(active, jnp.minimum(pois.rate, pois.remaining), 0.0)
@@ -54,7 +53,8 @@ class CouplingDepletionReward(RewardModel):
       that much, so it pays a steady rate until used up and then nothing for
       the rest of the episode;
     * the team reward is G = sum of payouts; ``info["shared_reward"]`` is G
-      for every rover;
+      for every rover (without a ``poi_mask``; with one, the shown POIs'
+      payouts, see ``__call__``);
     * ``info["difference_rewards"]`` is each rover's difference reward
       D_i = G - G_{-i}, where G_{-i} is this step's team reward with rover i
       removed and everything else (the other rovers, the POI budgets) kept.
@@ -74,31 +74,40 @@ class CouplingDepletionReward(RewardModel):
         self.per_agent_rewards = mode != "shared_reward"
 
     def __call__(self, env, rovers, pois, poi_mask=None):
-        """``poi_mask`` (P,) bool, when given, gates the reward: a POI where it
-        is false is inactive this step, like a locked one. It pays nothing
-        (no ``D_i`` either) and keeps its budget, so POIs ordered after it
-        stay locked. It is the ``rmappo_jax`` POI manager's mask under
-        ``manager_masks_reward`` (see ``BaseRoverEnv.step``)."""
+        """``poi_mask`` (P,) bool, when given, gates what the rovers are paid:
+        the per-rover reward (``shared_reward`` and ``difference_rewards``)
+        leaves out the payout of every POI where it is false. The world is not
+        masked: every POI pays and drains its budget as without the mask, so
+        the locks, the termination and the team reward G
+        (``team_reward``, ``info["task_reward"]``) are unchanged. It is the
+        ``rmappo_jax`` POI manager's mask under ``manager_masks_reward`` (see
+        ``BaseRoverEnv.step``): the rovers train on the masked reward, the
+        manager on G, so masking cannot raise the manager's own return."""
         dist = jnp.linalg.norm(
             rovers.position[:, None, :] - pois.position[None, :, :], axis=-1
         )  # (A, P)
         in_radius = dist <= pois.radius[None, :]
         observed = in_radius.sum(axis=0)  # (P,)
         poi_unlocked = unlocked(pois)
-        payable = poi_unlocked if poi_mask is None else poi_unlocked & poi_mask
-        active, payout = _payout(observed, pois, payable)
+        active, payout = _payout(observed, pois, poi_unlocked)
         remaining = pois.remaining - payout
         remaining = jnp.where(remaining < DEPLETION_TOL, 0.0, remaining)
-
-        shared_reward = jnp.full((dist.shape[0]), payout.sum())
 
         # Row i of the counts: every POI's count with rover i removed. The
         # difference is taken per POI before summing, so a POI rover i does not
         # complete contributes exactly 0 (no float residue from G - G_{-i}).
         _, payout_without = _payout(
-            observed - in_radius.astype(observed.dtype), pois, payable
+            observed - in_radius.astype(observed.dtype), pois, poi_unlocked
         )  # (A, P)
-        difference_rewards = (payout - payout_without).sum(axis=-1)  # (A,)
+        # What the rovers are paid: every POI's payout, or under `poi_mask`
+        # only the shown POIs'. Without a mask this is exactly `payout`.
+        if poi_mask is None:
+            paid, paid_without = payout, payout_without
+        else:
+            paid = jnp.where(poi_mask, payout, 0.0)
+            paid_without = jnp.where(poi_mask[None, :], payout_without, 0.0)
+        shared_reward = jnp.full((dist.shape[0]), paid.sum())
+        difference_rewards = (paid - paid_without).sum(axis=-1)  # (A,)
         per_rover = {
             "shared_reward": shared_reward,
             "difference_rewards": difference_rewards,

@@ -1,10 +1,15 @@
 # @package _global_
 # rmappo_jax's recurrent policy (`rmappo`) plus the learned POI manager
-# (algorithms/rmappo_jax/manager.py): every step it picks which POIs every
-# rover senses, from the env's global state. Needs an env group with
+# (algorithms/rmappo_jax/manager.py): every step (`manager_action_resolution:
+# per_step`) it draws a mask over the POIs from the env's global state, and
+# the POIs it does not show are hidden from every rover
+# (`manager_masks_observation`). Both are the keys' defaults, set here so the
+# manager groups read as building blocks. Needs an env group with
 # `env.global_state: true` (e.g. rover_2a_3poi_c2_implicit_gs).
 model_params:
   use_recurrent_policy: true
 
 params:
   use_poi_manager: true
+  manager_masks_observation: true
+  manager_action_resolution: per_step

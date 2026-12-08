@@ -66,20 +66,51 @@ class Params:
     data_chunk_length: int = 10
     n_eval_episodes: int = 32
     eval_interval: int = 25  # updates between deterministic evals
-    # Not on-policy's: a learned manager that picks, every step, which POIs
-    # every rover senses (see manager.py). Needs the env's global state
-    # (rover `env.global_state: true`).
+    # Not on-policy's: a learned manager that draws, every step, a show/hide
+    # mask over the POIs from the env's global state (see manager.py). What
+    # the mask acts on is set by manager_masks_observation and
+    # manager_masks_reward (at least one must be on). Needs the env's global
+    # state (rover `env.global_state: true`).
     use_poi_manager: bool = False
     # Initial Bernoulli logit bias of the manager per POI: at 3.0 each
     # POI starts shown with probability sigmoid(3) = 0.95, independently, so
     # every POI is shown with probability 0.95^P (0.86 at 3 POIs, 0.75 at 6).
     manager_init_bias: float = 3.0
-    # Not on-policy's: the manager's mask also gates the reward during
-    # training. A POI it hides pays nothing and keeps its budget, so both
-    # learners train on the gated team reward. Evaluation and view stay
-    # ungated (the mask hides only from the observation there). Needs
-    # use_poi_manager. Not in run.META_FIELDS, so a resume does not check it.
+    # Not on-policy's: the manager's mask hides the POIs it does not show from
+    # every rover's observation, in training, evaluation and view. Default
+    # True, the manager's behaviour before the key existed (2026-12-07). It
+    # acts only with use_poi_manager. Not in run.META_FIELDS, so a resume does
+    # not check it.
+    manager_masks_observation: bool = True
+    # Not on-policy's: the manager's mask gates what the rovers are paid
+    # during training. A POI it hides is left out of the rovers' reward, but
+    # the world is not masked: the POI still pays into the team reward G and
+    # drains its budget, and the manager trains on G (since 2026-12-07;
+    # before, a hidden POI paid nothing, kept its budget, and both learners
+    # trained on the gated reward). Evaluation and view stay ungated (there
+    # the mask acts only through manager_masks_observation). With
+    # manager_masks_observation false, the rovers sense every POI and are paid
+    # only by the shown ones. Needs use_poi_manager. Not in run.META_FIELDS,
+    # so a resume does not check it.
     manager_masks_reward: bool = False
+    # Not on-policy's: when the manager decides and what it learns from.
+    # "per_step" (default, the manager before 2026-12-07): every step, from
+    # the env's global state, trained by PPO on the team reward G.
+    # "per_update": a context-free bandit (P Bernoulli logits, no input) that
+    # draws one mask per PPO update, applied to every env and step of that
+    # update's rollout, and is rewarded by the rovers' learning progress: the
+    # deterministic evaluation return on the true task after the update minus
+    # before it, from the same spawns. Evaluation never uses it. Not in
+    # run.META_FIELDS, so a resume does not check it.
+    manager_action_resolution: str = "per_step"
+    # The per-update bandit's Adam learning rate. Adam moves a logit by about
+    # this much per update, so 0.05 allows about 78 logit units over the
+    # ~1,560 updates of a 1e7-step run (the rovers' 5e-4 would allow 0.8).
+    # Untuned.
+    manager_update_lr: float = 0.05
+    # Decay of the per-update bandit's baseline, a bias-corrected moving
+    # average of the earlier updates' progress.
+    manager_progress_baseline_decay: float = 0.9
     # Not on-policy's: the rovers' critic also reads the manager's mask of the
     # step, V(s, mask), its input the global state followed by the P mask
     # bits. The mask is drawn before the rovers act, so it is a valid baseline
@@ -159,7 +190,11 @@ class RMAPPOConfig:
     eval_interval: int = 25
     use_poi_manager: bool = False
     manager_init_bias: float = 3.0
+    manager_masks_observation: bool = True
     manager_masks_reward: bool = False
+    manager_action_resolution: str = "per_step"
+    manager_update_lr: float = 0.05
+    manager_progress_baseline_decay: float = 0.9
     critic_sees_manager_mask: bool = False
     actor_sees_global_state: bool = False
     use_recurrent_policy: bool = True
@@ -222,7 +257,11 @@ def make_config(params: Params, model_params: Model_Params, n_envs: int):
         eval_interval=params.eval_interval,
         use_poi_manager=params.use_poi_manager,
         manager_init_bias=params.manager_init_bias,
+        manager_masks_observation=params.manager_masks_observation,
         manager_masks_reward=params.manager_masks_reward,
+        manager_action_resolution=str(params.manager_action_resolution),
+        manager_update_lr=float(params.manager_update_lr),
+        manager_progress_baseline_decay=float(params.manager_progress_baseline_decay),
         critic_sees_manager_mask=params.critic_sees_manager_mask,
         actor_sees_global_state=params.actor_sees_global_state,
         **dataclasses.asdict(model_params),

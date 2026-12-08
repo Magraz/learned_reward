@@ -25,9 +25,12 @@ from algorithms.mappo_jax.run import (
 )
 from algorithms.mappo_jax.trainer import global_state_dim, global_state_fn
 from algorithms.rmappo_jax.manager import (
+    ProgressManagerState,
     critic_input,
     critic_input_dim,
     init_manager,
+    init_progress_manager,
+    is_per_update,
     observe_with_manager,
 )
 from algorithms.rmappo_jax.mappo import (
@@ -116,20 +119,25 @@ class ManagedViewPolicy:
     """`view()`'s policy with the POI manager, in evaluation's order.
 
     Every decision, the manager picks a mask from the global state of `state`,
-    the rovers' observation is rebuilt under that mask, and the rovers'
+    the rovers' observation is rebuilt (under that mask when
+    `manager_masks_observation`, unmasked otherwise), and the rovers'
     `RecurrentViewPolicy` acts on it. Deterministic (default), the manager
     takes its most likely mask (a POI is shown when its logit is nonnegative);
     sampled, it draws one, from its own key chain (`seed` folded with 1, as
     training folds the rovers' action key). The decision's mask `(P,)` is left
-    in `last_poi_mask`, which `rollout_view_policy` records.
+    in `last_poi_mask`, which `rollout_view_policy` records, and
+    `masks_observation` says whether it hid anything from the rovers (the
+    mask figure's wording follows it).
     """
 
     def __init__(self, train_state, env, config, deterministic=True, seed=0):
         self._rovers = RecurrentViewPolicy(
             train_state, env, config, deterministic, seed
         )
+        self.masks_observation = bool(config.manager_masks_observation)
         global_state = global_state_fn(env)
         v_observe = jax.vmap(env.observe)
+        mask_observation = self.masks_observation
 
         @jax.jit
         def manage(obs, state, key):
@@ -141,8 +149,10 @@ class ManagedViewPolicy:
                 global_state(obs[None], batched),
                 jnp.ones((1,)),
                 batched,
+                obs[None],
                 manager_key,
                 deterministic=deterministic,
+                mask_observation=mask_observation,
             )
             return obs[0], poi_mask[0], key
 
@@ -228,7 +238,9 @@ class RMAPPO_JAX_Runner(MAPPO_JAX_Runner):
             print(
                 f"  poi_manager=on | {self.env.n_pois} Bernoulli show/hide outputs "
                 f"| init logit bias {config.manager_init_bias} per POI "
-                f"| masks reward: "
+                f"| masks observation: "
+                + ("on" if config.manager_masks_observation else "off")
+                + " | masks reward: "
                 + (
                     "on (training only; evaluation ungated)"
                     if config.manager_masks_reward
@@ -241,6 +253,15 @@ class RMAPPO_JAX_Runner(MAPPO_JAX_Runner):
                     if config.critic_sees_manager_mask
                     else "off"
                 )
+                + " | decides: "
+                + (
+                    f"per_update (bandit; reward = evaluation progress; "
+                    f"lr {config.manager_update_lr}, baseline decay "
+                    f"{config.manager_progress_baseline_decay}; evaluation "
+                    f"never uses it)"
+                    if is_per_update(config)
+                    else "per_step"
+                )
             )
         self._print_base_env()
 
@@ -251,9 +272,10 @@ class RMAPPO_JAX_Runner(MAPPO_JAX_Runner):
         return self.config.eval_interval
 
     def _view_policy(self, train_state, deterministic=True, seed=0):
-        policy = (
-            ManagedViewPolicy if self.config.use_poi_manager else RecurrentViewPolicy
-        )
+        # The per-update bandit never acts in evaluation, so its view is the
+        # rovers alone on the true task.
+        managed = self.config.use_poi_manager and not is_per_update(self.config)
+        policy = ManagedViewPolicy if managed else RecurrentViewPolicy
         return policy(train_state, self.env, self.config, deterministic, seed)
 
     def _critic_apply(self, train_state):
@@ -272,8 +294,18 @@ class RMAPPO_JAX_Runner(MAPPO_JAX_Runner):
     def _critic_input(self, global_state, poi_mask):
         """The critic's input as training builds it (`manager.critic_input`):
         the global state, plus the manager's mask under
-        `critic_sees_manager_mask`."""
-        return critic_input(self.config, global_state, poi_mask)
+        `critic_sees_manager_mask`. The per-update bandit records no mask in
+        `view()`, which renders the true task, so there the critic gets the
+        all-shown mask: the evaluation condition, in which every POI pays."""
+        config = self.config
+        if (
+            poi_mask is None
+            and config.critic_sees_manager_mask
+            and config.use_poi_manager
+            and is_per_update(config)
+        ):
+            poi_mask = jnp.ones((global_state.shape[0], self.env.n_pois), dtype=bool)
+        return critic_input(config, global_state, poi_mask)
 
     # ------------------------------------------------------------------ io
 
@@ -285,7 +317,9 @@ class RMAPPO_JAX_Runner(MAPPO_JAX_Runner):
             "value_norm": train_state.value_norm,
         }
         manager = train_state.manager
-        if manager is not None:
+        if isinstance(manager, ProgressManagerState):
+            tree["manager"] = {"logits": manager.logits_ts.params["logits"]}
+        elif manager is not None:
             tree["manager"] = {
                 "actor": manager.actor_ts.params,
                 "critic": manager.critic_ts.params,
@@ -312,7 +346,13 @@ class RMAPPO_JAX_Runner(MAPPO_JAX_Runner):
             "eval_rng": eval_rng,
             "config_meta": self._config_meta(),
         }
-        if ts.manager is not None:
+        if isinstance(ts.manager, ProgressManagerState):
+            tree["manager"] = {
+                "logits_ts": ts.manager.logits_ts,
+                "baseline_sum": ts.manager.baseline_sum,
+                "baseline_weight": ts.manager.baseline_weight,
+            }
+        elif ts.manager is not None:
             tree["manager"] = {
                 "actor_ts": ts.manager.actor_ts,
                 "critic_ts": ts.manager.critic_ts,
@@ -350,7 +390,13 @@ class RMAPPO_JAX_Runner(MAPPO_JAX_Runner):
         check_loaded_shapes(template, loaded, path)
         print(f"Train state loaded from {path} (episodes restart from reset)")
         manager = None
-        if "manager" in loaded:
+        if "manager" in loaded and "logits_ts" in loaded["manager"]:
+            manager = ProgressManagerState(
+                logits_ts=loaded["manager"]["logits_ts"],
+                baseline_sum=loaded["manager"]["baseline_sum"],
+                baseline_weight=loaded["manager"]["baseline_weight"],
+            )
+        elif "manager" in loaded:
             manager = RMAPPOTrainState(
                 actor_ts=loaded["manager"]["actor_ts"],
                 critic_ts=loaded["manager"]["critic_ts"],
@@ -380,7 +426,11 @@ class RMAPPO_JAX_Runner(MAPPO_JAX_Runner):
             # Must match training, or the restored critic head won't fit.
             n_critic_outputs=n_critic_outputs(self.env),
         )
-        if self.config.use_poi_manager:
+        if self.config.use_poi_manager and is_per_update(self.config):
+            train_state = train_state._replace(
+                manager=init_progress_manager(self.config, self.env)
+            )
+        elif self.config.use_poi_manager:
             train_state = train_state._replace(
                 manager=init_manager(
                     jax.random.PRNGKey(0), self.config, self.env, num_updates=1
@@ -403,7 +453,18 @@ class RMAPPO_JAX_Runner(MAPPO_JAX_Runner):
             )
 
         restored = restore(train_state, params)
-        if train_state.manager is not None:
+        if isinstance(train_state.manager, ProgressManagerState):
+            # The bandit's logits; its Adam state and baseline are training
+            # state (the train checkpoint), which evaluate and view never use.
+            logits_ts = train_state.manager.logits_ts
+            restored = restored._replace(
+                manager=train_state.manager._replace(
+                    logits_ts=logits_ts.replace(
+                        params={"logits": params["manager"]["logits"]}
+                    )
+                )
+            )
+        elif train_state.manager is not None:
             restored = restored._replace(
                 manager=restore(train_state.manager, params["manager"])
             )

@@ -1,7 +1,12 @@
 # @package _global_
-# rmappo_manager plus the manager's mask gating the reward during training
-# (`params.manager_masks_reward`): a POI the manager hides pays nothing and
-# keeps its budget, so the rovers are paid only at POIs they can sense.
+# rmappo_manager plus the manager's mask gating what the rovers are paid
+# during training (`params.manager_masks_reward`), on top of rmappo_manager's
+# observation mask (`manager_masks_observation`): a POI the manager hides is
+# left out of the rovers' reward, so they are paid only at POIs they can
+# sense. The world is not masked: the hidden POI still pays into the team
+# reward G and drains its budget, and the manager trains on G, so it cannot
+# raise its own return by masking (since 2026-12-07; the runs before trained
+# both learners on the masked reward, with a hidden POI keeping its budget).
 # Evaluation (reward, reward_base) and view stay ungated (the manager hides
 # POIs only from the observation there), so they compare with the other arms.
 # Needs an env group with `env.global_state: true`, as rmappo_manager does.

@@ -1,0 +1,24 @@
+# @package _global_
+# rmappo_manager_masks_reward_only with the manager deciding once per PPO
+# update (`params.manager_action_resolution: per_update`): a teacher, as in
+# teacher-student curriculum learning.
+# - A context-free bandit (one Bernoulli logit per POI, no input) draws one
+#   mask per update. The mask gates what the rovers are paid on every env and
+#   step of that update's rollout; the rovers sense every POI.
+# - Its reward is the rovers' learning progress: the deterministic evaluation
+#   return on the true task after their update minus before it, from the
+#   same spawns. That is the effect a reward-only mask has (on what the rovers
+#   learn), which the per-step manager's return never credits.
+# - REINFORCE against a moving average of the earlier updates' progress
+#   (`manager_update_lr`, `manager_progress_baseline_decay`).
+# Evaluation (reward, reward_base) and view are the rovers alone on the true
+# task. The curriculum is logged per update: manager_show_prob_<k>,
+# manager_shown_<k>, manager_progress.
+# The bandit reads nothing, so it also runs on env groups without
+# `env.global_state: true`.
+defaults:
+  - rmappo_manager_masks_reward_only
+  - _self_
+
+params:
+  manager_action_resolution: per_update

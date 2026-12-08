@@ -22,11 +22,17 @@ Rollouts follow on-policy's shared runner (`runner/shared/*_runner.py`):
   used instead: the real successor is valued before the restart, through the
   critic's advanced hidden state, and `gamma * V` is added to the reward.
 - With `use_poi_manager` (not on-policy's, see `manager.py`), the manager
-  picks every step which POIs the rovers sense, the rovers act on the masked
-  observation, and the trajectory and bootstrap value become (rovers',
-  manager's) pairs, each trained by its own `ppo_update`. Under
-  `manager_masks_reward` the mask also gates collection's reward (a hidden POI
-  pays nothing and keeps its budget); evaluation stays ungated.
+  draws a POI mask every step before the rovers act, and the trajectory and
+  bootstrap value become (rovers', manager's) pairs, each trained by its own
+  `ppo_update`. Under `manager_masks_observation` (default on) the rovers act
+  on the masked observation. Under `manager_masks_reward` the mask gates
+  what the rovers are paid in collection (a hidden POI's payout is left out
+  of their reward), while the world and the team reward G are unmasked and
+  the manager trains on G; evaluation stays ungated.
+  `manager_action_resolution: per_update` replaces the per-step manager with
+  a bandit that draws one mask per update (`collect_fn`, carried through the
+  scan) and, in `update_fn`, is rewarded by the rovers' learning progress:
+  `eval_fn` after their update minus before it, from the same spawns.
 - With `actor_sees_global_state` (not on-policy's), the rovers' actor reads
   each agent's observation followed by its own copy of the env's global state
   (`actor_input_fn`); the buffer stores that input as `Transition.obs`.
@@ -35,6 +41,7 @@ Rollouts follow on-policy's shared runner (`runner/shared/*_runner.py`):
 num_updates)` contract as `mappo_jax`, so `MAPPO_JAX_Runner.train` drives it.
 """
 
+import functools
 from typing import NamedTuple
 
 import jax
@@ -92,6 +99,17 @@ def validate(config: RMAPPOConfig, env):
         raise ValueError(
             f"n_steps={config.n_steps} is not a multiple of "
             f"data_chunk_length={config.data_chunk_length}"
+        )
+    if config.manager_action_resolution not in manager_lib.RESOLUTIONS:
+        raise ValueError(
+            f"unknown manager_action_resolution "
+            f"{config.manager_action_resolution!r}; known: "
+            f"{list(manager_lib.RESOLUTIONS)}"
+        )
+    if manager_lib.is_per_update(config) and not config.use_poi_manager:
+        raise ValueError(
+            "manager_action_resolution: per_update sets when the POI manager "
+            "decides: it needs use_poi_manager: true"
         )
     if config.manager_masks_reward and not config.use_poi_manager:
         raise ValueError(
@@ -200,24 +218,34 @@ def make_train(config: RMAPPOConfig, env):
     use_action_mask = hasattr(env, "avail_actions")
     _v_avail = jax.vmap(env.avail_actions) if use_action_mask else None
 
-    # The POI manager (manager.py): before the rovers act, it picks which POIs
-    # every rover senses, and the rovers' observation is rebuilt under that
-    # mask. Its keys are folded from the rovers' (`fold_in(..., 1)`), so the
-    # rovers' key chains match a run without it.
+    # The POI manager (manager.py): before the rovers act, it draws a mask
+    # over the POIs. Under `manager_masks_observation` the rovers' observation
+    # is rebuilt under that mask; otherwise they sense every POI. Its keys are
+    # folded from the rovers' (`fold_in(..., 1)`), so the rovers' key chains
+    # match a run without it.
     use_manager = config.use_poi_manager
-    # Under `manager_masks_reward` the manager's mask also gates the reward
-    # of collection's steps (a hidden POI pays nothing and keeps its budget).
-    # Evaluation stays ungated.
+    # `manager_action_resolution`: the per-step manager (PPO on G, a mask
+    # every step) or the per-update bandit (one mask per update, rewarded by
+    # the rovers' learning progress).
+    per_update = use_manager and manager_lib.is_per_update(config)
+    per_step = use_manager and not per_update
+    # Under `manager_masks_reward` the manager's mask gates what the rovers
+    # are paid on collection's steps (a hidden POI's payout is left out of
+    # their reward; it still pays into G and drains). Evaluation stays
+    # ungated.
     mask_reward = use_manager and config.manager_masks_reward
     if use_manager:
         mconfig = manager_lib.manager_config(config)
         v_observe = jax.vmap(env.observe)
 
-    def _managed_obs(train_state, global_state, mask, env_state, rng, deterministic):
-        """The manager's decision and the rovers' observation under it."""
+    def _managed_obs(
+        train_state, global_state, mask, env_state, obs, rng, deterministic
+    ):
+        """The per-step manager's decision and the rovers' observation: masked
+        under `manager_masks_observation`, `obs` unchanged otherwise."""
         return manager_lib.observe_with_manager(
-            train_state.manager, v_observe, global_state, mask, env_state, rng,
-            deterministic,
+            train_state.manager, v_observe, global_state, mask, env_state, obs,
+            rng, deterministic, mask_observation=config.manager_masks_observation,
         )
 
     def _avail(env_state):
@@ -239,11 +267,15 @@ def make_train(config: RMAPPOConfig, env):
             init_rng, config, actor_dim, critic_dim, action_dim, discrete, num_updates,
             n_critic_outputs=n_critic_outputs(env),
         )
-        if use_manager:
+        if per_step:
             train_state = train_state._replace(
                 manager=manager_lib.init_manager(
                     jax.random.fold_in(init_rng, 1), config, env, num_updates
                 )
+            )
+        elif per_update:
+            train_state = train_state._replace(
+                manager=manager_lib.init_progress_manager(config, env)
             )
         obs, env_state = v_reset(jax.random.split(reset_rng, config.n_envs))
         hidden = zero_hidden(config, (config.n_envs, n_agents))
@@ -262,21 +294,32 @@ def make_train(config: RMAPPOConfig, env):
 
     # ------------------------------------------------------------------ collect
 
-    def _env_step(carry, _):
+    def _env_step(carry, _, update_mask=None):
+        # `update_mask` (n_envs, P): the per-update bandit's mask of this
+        # rollout (`collect_fn` binds it); unused otherwise.
         train_state, env_state, obs, actor_h, critic_h, mask, rng = carry
         rng, action_rng, reset_rng = jax.random.split(rng, 3)
 
         global_state = _global_state(obs, env_state)
-        if use_manager:
+        # The step's POI mask `(n_envs, P)`: the per-step manager's draw, or
+        # the update's one mask (`update_mask`, per update); None without a
+        # manager. It feeds the observation, the critic and the reward gate,
+        # each only under its key.
+        poi_mask = None
+        if per_step:
             obs, manager_out = _managed_obs(
-                train_state, global_state, mask, env_state,
+                train_state, global_state, mask, env_state, obs,
                 jax.random.fold_in(action_rng, 1), deterministic=False,
+            )
+            poi_mask = manager_out[0]
+        elif per_update:
+            poi_mask = update_mask
+            obs = manager_lib.masked_observation(
+                v_observe, env_state, obs, poi_mask, config.manager_masks_observation
             )
         # What the rovers' critic reads (and the buffer stores): the global
         # state, followed by the step's mask under `critic_sees_manager_mask`.
-        critic_in = manager_lib.critic_input(
-            config, global_state, manager_out[0] if use_manager else None
-        )
+        critic_in = manager_lib.critic_input(config, global_state, poi_mask)
         # What the rovers' actor reads (and the buffer stores): the observation,
         # followed by each agent's global state under `actor_sees_global_state`.
         actor_in = _actor_input(obs, env_state)
@@ -301,9 +344,11 @@ def make_train(config: RMAPPOConfig, env):
             n_agents,
         )
 
-        # The manager's mask, when it gates the reward. Both learners' rewards
-        # come from this step's info, so both train on the gated reward.
-        step_args = (manager_out[0],) if mask_reward else ()
+        # The manager's mask, when it gates the rovers' pay. The rovers train
+        # on `env_reward`, masked; the manager and the logs on
+        # `info["task_reward"]`, the unmasked team reward G, so masking
+        # cannot raise the manager's own return.
+        step_args = (poi_mask,) if mask_reward else ()
         next_obs, next_env_state, env_reward, terminated, truncated, info = v_step(
             env_state, actions, *step_args
         )
@@ -357,7 +402,7 @@ def make_train(config: RMAPPOConfig, env):
             1.0 - done.astype(jnp.float32),
             rng,
         )
-        if use_manager:
+        if per_step:
             poi_mask, m_log_prob, m_value = manager_out
             transition = (
                 transition,
@@ -370,8 +415,20 @@ def make_train(config: RMAPPOConfig, env):
     @jax.jit
     def collect_fn(runner_state: RunnerState):
         rs = runner_state
+        env_step, env_update_mask = _env_step, None
+        if per_update:
+            # The bandit's one mask for this whole update, every env and step.
+            # fold_in does not advance `rng`, so the rovers' key chain is a
+            # run's without the manager.
+            update_mask, _ = manager_lib.draw_update_mask(
+                rs.train_state.manager, jax.random.fold_in(rs.rng, 3)
+            )
+            env_update_mask = jnp.broadcast_to(
+                update_mask, (config.n_envs, update_mask.shape[0])
+            )
+            env_step = functools.partial(_env_step, update_mask=env_update_mask)
         (_, env_state, obs, actor_h, critic_h, mask, rng), trajectory = jax.lax.scan(
-            _env_step,
+            env_step,
             (
                 rs.train_state,
                 rs.env_state,
@@ -387,7 +444,7 @@ def make_train(config: RMAPPOConfig, env):
         # `compute`: the bootstrap value of the step after the rollout.
         last_global_state = _global_state(obs, env_state)
         bootstrap_mask = None
-        if config.critic_sees_manager_mask:
+        if config.critic_sees_manager_mask and per_step:
             # The manager has not chosen this state's mask yet (the next
             # rollout draws it), so V(s_T, mask) takes one draw from the
             # current manager: an unbiased estimate of E_mask[V(s_T, mask)].
@@ -397,6 +454,10 @@ def make_train(config: RMAPPOConfig, env):
                 rs.train_state.manager, last_global_state, mask,
                 jax.random.fold_in(rng, 2), deterministic=False,
             )
+        elif config.critic_sees_manager_mask and per_update:
+            # The rollout's own mask: the value of s_T under this update's
+            # gate, which the rollout's rewards were paid under.
+            bootstrap_mask = env_update_mask
         last_value, _ = critic_step(
             rs.train_state.critic_ts.apply_fn,
             rs.train_state.critic_ts.params,
@@ -405,10 +466,14 @@ def make_train(config: RMAPPOConfig, env):
             mask,
             n_agents,
         )
-        # With the manager, the trajectory and the bootstrap value are
-        # (rovers', manager's) pairs; the runner passes both through opaquely.
+        # With the per-step manager, the trajectory and the bootstrap value are
+        # (rovers', manager's) pairs; with the per-update bandit the
+        # trajectory is (rovers', the update's mask (P,)). The runner passes
+        # both through opaquely.
+        if per_update:
+            trajectory = (trajectory, update_mask)
         rover_trajectory = trajectory[0] if use_manager else trajectory
-        if use_manager:
+        if per_step:
             last_value = (
                 last_value,
                 manager_lib.manager_value(rs.train_state.manager, last_global_state, mask),
@@ -432,9 +497,11 @@ def make_train(config: RMAPPOConfig, env):
     @jax.jit
     def update_fn(runner_state: RunnerState, trajectory, last_value):
         rng, update_rng = jax.random.split(runner_state.rng)
-        if use_manager:
+        if per_step:
             trajectory, manager_trajectory = trajectory
             last_value, manager_last_value = last_value
+        elif per_update:
+            trajectory, update_mask = trajectory
         train_state, losses = ppo_update(
             runner_state.train_state,
             update_rng,
@@ -443,7 +510,7 @@ def make_train(config: RMAPPOConfig, env):
             config,
             discrete,
         )
-        if use_manager:
+        if per_step:
             # The manager's own PPO update, on the same rollout.
             manager, manager_losses = ppo_update(
                 runner_state.train_state.manager,
@@ -460,22 +527,46 @@ def make_train(config: RMAPPOConfig, env):
                 **{f"manager_{key}": value for key, value in manager_losses.items()},
                 "manager_pois_shown": manager_lib.pois_shown(manager_trajectory),
             }
+        elif per_update:
+            # The rovers' learning progress on the true task: the evaluation
+            # return after their update minus before it, from the same spawns
+            # (one key), so spawn noise cancels. `eval_fn` (below) never uses
+            # the manager under per_update. fold_in leaves `update_rng`'s use
+            # by the rovers' update unchanged.
+            eval_key = jax.random.fold_in(update_rng, 3)
+            before = eval_fn(runner_state.train_state, eval_key)
+            after = eval_fn(train_state, eval_key)
+            manager, manager_metrics = manager_lib.progress_manager_update(
+                runner_state.train_state.manager, update_mask, after - before, config
+            )
+            train_state = train_state._replace(manager=manager)
+            losses = {
+                **losses,
+                **{f"manager_{key}": value for key, value in manager_metrics.items()},
+                "manager_eval_before": before,
+                "manager_eval_after": after,
+            }
         return runner_state._replace(train_state=train_state, rng=rng), losses
 
     # ------------------------------------------------------------------ eval
 
     def _eval_act(train_state, hidden, obs, env_state):
         # One episode per env and no restarts, so the mask is always 1.
-        if use_manager:
-            # The manager's most likely mask, then the rovers act on it. The
-            # mask hides only from the observation here, even under
-            # `manager_masks_reward`: evaluation is ungated by design, so
-            # `reward` compares with runs without the gate.
+        if per_step:
+            # The manager's most likely mask, then the rovers act. The mask
+            # acts only on the observation here, and only under
+            # `manager_masks_observation`, even under `manager_masks_reward`:
+            # evaluation is ungated by design, so `reward` compares with runs
+            # without the gate. With the reward key alone, the manager has no
+            # effect on evaluation. The per-update bandit never acts here:
+            # evaluation is the rovers alone on the true task, which is also
+            # what its progress reward measures.
             obs, _ = _managed_obs(
                 train_state,
                 _global_state(obs, env_state),
                 jnp.ones((obs.shape[0],)),
                 env_state,
+                obs,
                 jax.random.PRNGKey(0),
                 deterministic=True,
             )

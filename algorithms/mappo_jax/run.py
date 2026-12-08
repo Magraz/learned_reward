@@ -663,8 +663,14 @@ class MAPPO_JAX_Runner:
             paths.append(path)
             print(f"{path} (return {float(traj.episode_return):.2f})")
             if traj.poi_masks is not None:
+                # False when the mask gates only the training reward
+                # (`rmappo_jax`'s `manager_masks_observation` off).
+                masks_observation = getattr(policy, "masks_observation", True)
                 fig = plot_poi_masks(
-                    self.env, traj, f"{label} · POI manager · deterministic · seed {seed}"
+                    self.env,
+                    traj,
+                    f"{label} · POI manager · deterministic · seed {seed}",
+                    masks_observation=masks_observation,
                 )
                 path = save_figure(fig, out / f"manager_masks_seed{seed}.png")
                 paths.append(path)
@@ -673,7 +679,8 @@ class MAPPO_JAX_Runner:
                 shown = ", ".join(
                     f"P{k} {s:.0%}" for k, s in enumerate(poi_shown_share(traj))
                 )
-                print(f"{path} (shown: {shown})")
+                word = "shown" if masks_observation else "gate open"
+                print(f"{path} ({word}: {shown})")
 
             # The critic's value over the arena at a few steps of this episode.
             values, hidden = probe.along(traj)

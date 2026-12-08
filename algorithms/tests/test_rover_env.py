@@ -446,46 +446,109 @@ def test_a_locked_poi_pays_no_one_even_with_its_coupling_met():
     np.testing.assert_allclose(info["difference_rewards"], [0.05, 0.05, 0.0])
 
 
-def test_a_masked_poi_pays_no_one_and_keeps_its_budget():
+def test_a_masked_poi_pays_no_rover_and_still_drains():
     """`step`'s `poi_mask` (the rmappo_jax POI manager's, under
-    `manager_masks_reward`): a POI where it is false is inactive, like a
-    locked one, though its coupling is met. The other POIs pay as without a
-    mask, and the returned observation is not masked."""
+    `manager_masks_reward`) gates only what the rovers are paid: a POI where
+    it is false is left out of the shared reward and of every rover's
+    difference reward, though its coupling is met. The world is not masked:
+    the POI is active, pays into the team reward G and drains its budget,
+    and the state and observation equal the unmasked step's."""
     env = make_env(n_agents=3, entries=[{"position": [2.0, 5.0], "coupling": 1},
                                         {"position": [8.0, 5.0], "coupling": 2}])
     state = state_at(env, [[2, 5], [8, 5], [8.5, 5]])
-    plain_obs, plain_state, _, _, _, plain = env.step(state, stay(3))
+    plain_obs, plain_state, plain_r, _, _, plain = env.step(state, stay(3))
     obs, masked_state, r, _, _, info = env.step(state, stay(3), jnp.array([True, False]))
-    np.testing.assert_array_equal(np.asarray(plain["poi_active"]), [True, True])
-    np.testing.assert_allclose(float(plain["task_reward"]), 0.1, rtol=1e-6)
-    np.testing.assert_array_equal(np.asarray(info["poi_active"]), [True, False])
-    # `poi_unlocked` still reports the order lock alone
-    np.testing.assert_array_equal(np.asarray(info["poi_unlocked"]), [True, True])
-    np.testing.assert_allclose(float(info["task_reward"]), 0.05, rtol=1e-6)
+    # Unmasked (the negative control): both POIs pay every rover.
+    np.testing.assert_allclose(plain_r, [0.1, 0.1, 0.1], rtol=1e-6)
+    np.testing.assert_allclose(plain["difference_rewards"], [0.05, 0.05, 0.05], rtol=1e-6)
+    # Masked: the rovers are paid P0 only; P1's coupling completers get no D_i.
     np.testing.assert_allclose(r, [0.05, 0.05, 0.05], rtol=1e-6)
+    np.testing.assert_allclose(info["shared_reward"], [0.05, 0.05, 0.05], rtol=1e-6)
     np.testing.assert_allclose(info["difference_rewards"], [0.05, 0.0, 0.0], rtol=1e-6)
-    np.testing.assert_allclose(masked_state.pois.remaining, [0.95, 1.0], rtol=1e-6)
-    np.testing.assert_allclose(plain_state.pois.remaining, [0.95, 0.95], rtol=1e-6)
+    # The world: G, activity, payouts and budgets as without the mask.
+    np.testing.assert_allclose(float(info["task_reward"]), 0.1, rtol=1e-6)
+    for key in ("task_reward", "poi_active", "poi_unlocked", "poi_payout", "poi_remaining"):
+        np.testing.assert_array_equal(np.asarray(info[key]), np.asarray(plain[key]))
+    np.testing.assert_allclose(masked_state.pois.remaining, [0.95, 0.95], rtol=1e-6)
+    for a, b in zip(jax.tree.leaves(masked_state), jax.tree.leaves(plain_state)):
+        np.testing.assert_array_equal(a, b)
     np.testing.assert_array_equal(obs, plain_obs)
 
 
-def test_a_masked_poi_keeps_the_pois_ordered_after_it_locked():
-    """A masked POI keeps its budget, so a POI of a higher order stays locked:
-    P0 would be used up on this step, and masked it is not."""
+def test_a_masked_poi_still_unlocks_the_pois_ordered_after_it():
+    """A masked POI drains as without the mask, so a POI of a higher order
+    unlocks on time: P0 is used up on this step, masked or not."""
     env = make_env(n_agents=3, entries=[{"position": [2.0, 5.0], "coupling": 1, "order": 0},
                                         {"position": [8.0, 5.0], "coupling": 2, "order": 1}])
     state = state_at(env, [[2, 5], [8, 5], [8.5, 5]], remaining=[0.05, 1.0])
     hide_p0 = jnp.array([False, True])
-    _, unmasked, _, _, _, _ = env.step(state, stay(3))
-    _, masked, _, terminated, _, _ = env.step(state, stay(3), hide_p0)
+    _, masked, r, terminated, _, info = env.step(state, stay(3), hide_p0)
     assert not bool(terminated)
-    np.testing.assert_array_equal(np.asarray(unlocked(unmasked.pois)), [True, True])
-    np.testing.assert_array_equal(np.asarray(unlocked(masked.pois)), [True, False])
-    # On the next step P1's coupling is met; it pays only once P0 is used up.
-    _, _, _, _, _, info = env.step(unmasked, stay(3))
+    np.testing.assert_allclose(masked.pois.remaining, [0.0, 1.0], atol=1e-7)
+    np.testing.assert_array_equal(np.asarray(unlocked(masked.pois)), [True, True])
+    # P0's final payout counts in G but is not paid to the rovers.
     np.testing.assert_allclose(float(info["task_reward"]), 0.05, rtol=1e-6)
-    _, _, _, _, _, info = env.step(masked, stay(3), hide_p0)
-    assert float(info["task_reward"]) == 0.0
+    np.testing.assert_array_equal(r, [0.0, 0.0, 0.0])
+    # On the next step P1 (shown) pays, to G and to the rovers.
+    _, _, r, _, _, info = env.step(masked, stay(3), hide_p0)
+    np.testing.assert_allclose(float(info["task_reward"]), 0.05, rtol=1e-6)
+    np.testing.assert_allclose(r, [0.05, 0.05, 0.05], rtol=1e-6)
+
+
+def test_a_poi_mask_never_changes_the_world():
+    """Over a jitted scripted episode with a random mask drawn every step, the
+    states, observations, team reward G, payouts, termination and truncation
+    equal the unmasked episode's. Only the rovers' pay changes: the shared
+    reward is the sum of the shown POIs' payouts. With every POI hidden no
+    rover is paid anything (difference rewards included)."""
+    env = load_rover_env("rover_4a_2poi_c2_ord")
+    policy = make_scripted_coalition_policy(env)
+
+    def episode(key, mask_fn):
+        obs, state = env.reset(key)
+
+        def body(carry, k):
+            obs, state = carry
+            actions = policy(None, k, obs, state)
+            mask = mask_fn(k)
+            args = () if mask is None else (mask,)
+            obs, state, reward, terminated, truncated, info = env.step(
+                state, actions, *args
+            )
+            return (obs, state), (obs, state, reward, terminated, truncated, info, mask)
+
+        keys = jax.random.split(key, env.max_steps)
+        return jax.lax.scan(body, (obs, state), keys)[1]
+
+    def random_mask(k):
+        return jax.random.bernoulli(jax.random.fold_in(k, 7), 0.5, (env.n_pois,))
+
+    key = jax.random.PRNGKey(5)
+    plain = jax.jit(lambda k: episode(k, lambda _: None))(key)
+    masked = jax.jit(lambda k: episode(k, random_mask))(key)
+    hidden = jax.jit(
+        lambda k: episode(k, lambda _: jnp.zeros((env.n_pois,), dtype=bool))
+    )(key)
+    p_obs, p_state, p_reward, p_term, p_trunc, p_info, _ = plain
+    m_obs, m_state, m_reward, m_term, m_trunc, m_info, masks = masked
+    assert float(p_info["task_reward"].sum()) > 0.0
+    # The draws hide and show POIs on paying steps alike (the test bites).
+    paying = np.asarray(p_info["poi_payout"]) > 0
+    assert np.any(paying & ~np.asarray(masks)) and np.any(paying & np.asarray(masks))
+    for a, b in zip(
+        jax.tree.leaves((m_obs, m_state, m_term, m_trunc)),
+        jax.tree.leaves((p_obs, p_state, p_term, p_trunc)),
+    ):
+        np.testing.assert_array_equal(a, b)
+    for key_ in ("task_reward", "poi_active", "poi_unlocked", "poi_payout", "poi_remaining"):
+        np.testing.assert_array_equal(m_info[key_], p_info[key_])
+    expected = (np.asarray(p_info["poi_payout"]) * np.asarray(masks)).sum(axis=-1)
+    np.testing.assert_allclose(m_reward[:, 0], expected, rtol=1e-6, atol=1e-7)
+    # Some paying steps were hidden, so the rovers were paid less.
+    assert float(m_reward.sum()) < float(p_reward.sum())
+    assert float(np.abs(hidden[2]).sum()) == 0.0
+    assert float(np.abs(hidden[5]["difference_rewards"]).sum()) == 0.0
+    np.testing.assert_array_equal(hidden[5]["task_reward"], p_info["task_reward"])
 
 
 def test_an_all_true_poi_mask_is_no_mask():

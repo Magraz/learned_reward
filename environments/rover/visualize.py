@@ -553,7 +553,7 @@ def poi_shown_share(traj):
     return masks[: _episode_length(traj.done)].mean(axis=0)
 
 
-def plot_poi_masks(env, traj, title=""):
+def plot_poi_masks(env, traj, title="", masks_observation=True):
     """What the POI manager showed over one ``rollout_view_policy`` episode.
 
     Left: the arena (no rovers), each POI's disc filled by the share of the
@@ -562,7 +562,26 @@ def plot_poi_masks(env, traj, title=""):
     per POI on a shared step axis: the steps the manager showed it, and the
     steps it paid. Shown is the manager's own mask; a POI the env itself hides
     (``pois.visible``) is not sensed even when shown.
+
+    ``masks_observation`` false (the ``rmappo_jax`` key
+    ``manager_masks_observation`` off, so the mask gates only the training
+    reward): the same figure, worded as the reward gate. In this rendering
+    such a mask neither hides nor gates anything, which the footnote says.
     """
+    if masks_observation:
+        verb, idle = "showed", "never shown"
+        footnote = (
+            "Shown = the POI manager's own mask (deterministic: shown when its "
+            "logit is >= 0). A POI the environment hides (locked or used up, in "
+            "_hidden groups) is not sensed even when shown."
+        )
+    else:
+        verb, idle = "opened the reward gate of", "gate never open"
+        footnote = (
+            "Gate open = the POI manager's own mask (deterministic: open when its "
+            "logit is >= 0). It gates only the training reward; here, as in "
+            "evaluation, the rovers sense every POI and every POI pays."
+        )
     share = poi_shown_share(traj)
     masks = np.asarray(traj.poi_masks, dtype=bool)
     remaining = np.asarray(traj.poi_remaining)
@@ -617,12 +636,13 @@ def plot_poi_masks(env, traj, title=""):
     bar.set_ticklabels(["0%", "25%", "50%", "75%", "100%"])
     bar.ax.tick_params(colors=MUTED, labelsize=8, length=0)
     bar.set_label(
-        "share of the episode's steps the manager showed the POI",
+        f"share of the episode's steps the manager {verb} the POI",
         fontsize=8,
         color=INK_2,
     )
 
-    # One row per POI: where the manager showed it, then where it paid.
+    # One row per POI: where the manager showed it (or opened its gate), then
+    # where it paid.
     ax_shown = fig.add_subplot(grid[0, 1])
     _poi_rows(
         ax_shown,
@@ -630,8 +650,8 @@ def plot_poi_masks(env, traj, title=""):
         pois,
         n_steps,
         SEQUENTIAL_BLUE[7],
-        "Steps where the manager showed each POI (| = used up)",
-        "never shown",
+        f"Steps where the manager {verb} each POI (| = used up)",
+        idle,
     )
     for k, step in depleted_at.items():
         row = n_pois - 1 - k
@@ -680,9 +700,7 @@ def plot_poi_masks(env, traj, title=""):
     fig.text(
         0.02,
         0.01,
-        "Shown = the POI manager's own mask (deterministic: shown when its logit "
-        "is >= 0). A POI the environment hides (locked or used up, in _hidden "
-        "groups) is not sensed even when shown.",
+        footnote,
         fontsize=7.5,
         color=MUTED,
     )
