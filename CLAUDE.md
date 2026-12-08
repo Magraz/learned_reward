@@ -172,6 +172,18 @@ renders; `mappo_jax` with `model=mlp` trains and renders.
     `rover_1a_3poi_c1_implicit` `rmappo` / `rmappo_diffrew` curves differ
     (5 vs 7 of 10 trials reach ~6; Fisher exact p = 0.65) only through this
     GPU noise, so in effect those are 20 independent seeds of one method.
+- **The load check misses parameters a file has and the config lacks**
+  (found 2026-12-08). `flax.serialization.from_bytes` drops them without a
+  word (flax 0.12.7), and `run.check_loaded_shapes` compares only the
+  shapes of the parameters both have. A file trained with the input
+  LayerNorm, loaded under `use_feature_normalization: false`, therefore
+  evaluates and renders with that layer silently removed (checked: an
+  `rmappo` run evaluated as `rmappo_noln`). The reverse (missing
+  parameters) raises. The model groups cannot reach it, because each loads
+  its own results directory. Only a command-line override of a
+  parameter-removing key can, e.g. `model=rmappo
+  model_params.use_feature_normalization=false evaluate=true`. Not fixed:
+  comparing the file's keys with the template's would close it.
 - `conf/model/mlp.yaml` is missing again (found 2026-10-30, after the restore
   above; never committed), so `algorithm=mappo_jax model=mlp` fails with
   `Could not find 'model/mlp'`. Its content was `# @package _global_` and
@@ -270,7 +282,9 @@ or `evaluate()`.
     `conf/model/rmappo_actor_gs.yaml` and
     `conf/model/rmappo_manager_actor_gs.yaml` (`rmappo` /
     `rmappo_manager` plus `actor_sees_global_state`: the rovers' actor reads
-    the global state, see the rmappo_jax section). Each stack rejects the other's
+    the global state, see the rmappo_jax section), and one `<group>_noln`
+    twin of each of the 14 groups above (`use_feature_normalization: false`:
+    no input LayerNorm, see the rmappo_jax section). Each stack rejects the other's
     groups with a `TypeError` before any results directory is created;
   - `conf/seeds/standard.yaml`;
   - `conf/hydra/launcher/joblib_auto.yaml`.
@@ -771,6 +785,8 @@ is the rover domain.
       distance), but their common scale does not.
     - The actor has the same input layer. Untested whether it is equally
       blind.
+    - The `_noln` model groups (2026-12-08) train without it; see the
+      rmappo_jax section.
 - **`scripts/view_results.sh`** (added 2026-11-05) runs `view=true` on one
   trial (`TRIAL`, default 0) of every `experiments/results/<env>/<model>/`, or
   of the env groups named as arguments. Settings are environment variables:
@@ -1451,6 +1467,66 @@ uv run python train.py env=rover_2a_3poi_c2_implicit_gs model=rmappo_actor_gs tr
   - The load test in `test_poi_manager.py` covers both input-widening flags.
   - `test_value_map.py`: `view()` writes every figure, with and without a
     manager.
+- **First result (analysed 2026-12-08), 48 `_gs` / `_hidden_gs` groups
+  (the grid, `_20x20` and `_26x26` families, 1-5 rovers), 10 trials each.**
+  Final return (mean evaluation over the last 10% of updates), Mann-Whitney
+  p < 0.05 against `rmappo`: `rmappo_actor_gs` is worse on 12 groups, better
+  on 12, not different on 24.
+  - Better mostly on plain `_gs` groups, where the rovers cannot otherwise
+    tell a used-up POI from a live one (e.g. `rover_2a_16poi_c1_grid_gs`
+    14.4 → 23.8, `rover_2a_4poi_c2_implicit_20x20_gs` 2.4 → 3.6).
+  - Worse mostly on `_hidden_gs` groups, where hiding already gives that
+    cue (e.g. `rover_2a_16poi_c2_grid_hidden_gs` 15.0 → 7.6,
+    `rover_5a_16poi_c2_grid_hidden_gs` 18.0 → 11.7).
+  - The exception confirms the reading: on the coupling-1 grid
+    `_hidden_gs` groups with 2-4 rovers it is better (about 20 → 23-30).
+    Hiding shows one POI at a time, so `rmappo` sends the whole team to it
+    at any team size; the global state lets the team split.
+  - Untested explanation for the losses: the global-state values (~0.5)
+    are much larger than the sensor readings (at most 1 / `n_pois`), so
+    they dominate the actor's first layer. LayerNorm scales every input
+    feature by one factor, so it keeps that imbalance; it is in the raw
+    scales. Measured on random-action states (first layer, linear split by
+    input block): on `rover_1a_4poi_c1_implicit_20x20_hidden_gs` the POI
+    sectors drive 100% of `rmappo`'s first layer but 18% of
+    `rmappo_actor_gs`'s (own position 38%, budgets 43%). The global state
+    has no heading, so steering by absolute position needs the GRU to infer
+    it.
+  - Information alone does not explain the manager's gain on the implicit
+    coupling-2 `_gs` groups: `rmappo_manager` 4.8-9.1, `rmappo_actor_gs`
+    3.4-3.7, close to `rmappo`. On the coupling-1 grids the two are closer.
+  - The analysis scripts are not in the repository.
+
+**No input LayerNorm (`<group>_noln` model groups, added 2026-12-08).** One
+twin of every `rmappo_jax` model group (14), each inheriting its parent and
+setting only `model_params.use_feature_normalization: false`. Each composes
+to exactly its parent's config plus that key (checked for all 14).
+- What changes: no LayerNorm on the input of any network: the rovers' actor
+  and critic, and the per-step POI manager's actor and critic (its
+  `manager_config` copies the rovers' config). The LayerNorms after each
+  hidden layer (`fc_norm_<i>`) and after the GRU (`rnn_norm`) stay; they are
+  always on, as in on-policy. `mappo_jax` has no LayerNorm.
+- Why (the author's choice): every rover input is already in [0, 1], and
+  the input LayerNorm discards the input's common scale, so a lone sensed
+  POI reads the same at every distance (see JAX MAPPO, "Input LayerNorm
+  hides distance").
+- What it does not do: fix `rmappo_actor_gs`'s imbalance (see its first
+  result above). Without the LayerNorm the small sensor readings also lose
+  the amplification it gave them in `rmappo`.
+- Twins rather than a new default (the author's choice): the parameter
+  files of the ~8,000 `rmappo_jax` trial directories on disk hold the input
+  LayerNorm's weights, and the key is not in the results path. Under a new
+  default they would no longer fit their config, and `checkpoint=true` would
+  skip them as finished.
+- Not in `run.META_FIELDS`. A `_noln` file loaded under a config with the
+  input LayerNorm is refused (missing weights); the other direction loads
+  silently (see Loose ends).
+- Smoke-verified 2026-12-08 (CPU, `rover_2a_3poi_c2_implicit_gs`,
+  `rmappo_noln`, `rmappo_actor_gs_noln`, `rmappo_manager_noln`, through
+  `train.py`): trains 2 updates, resumes a third with `checkpoint=true`,
+  evaluates and renders every figure. The saved actor, critic and manager
+  have no `feature_norm` parameters, and keep `fc_norm_*` and `rnn_norm`. No
+  training result.
 
 **Before comparing with `mappo_jax`:** a gap mixes hyperparameters with
 implementation. On groups that do not set `n_steps` (all rover groups) the
