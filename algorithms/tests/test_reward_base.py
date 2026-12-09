@@ -6,27 +6,19 @@ of `reward`.
 """
 
 import copy
-import pickle
 import warnings
 
 import jax
 import numpy as np
 import pytest
-from hydra import compose, initialize_config_dir
-from hydra.core.global_hydra import GlobalHydra
 
-import train
-from algorithms.algorithms import _dispatch
 from algorithms.mappo_jax.stats_tracker import TrainingStatsTracker
+from algorithms.tests._train_utils import CPU, dispatch, load_stats
 from environments.rover.config import (
-    CONF_DIR,
     base_env_config,
     load_env_config,
     make_rover_env,
 )
-
-CPU = jax.devices("cpu")[0]
-
 
 # ------------------------------------------------------------ base_env_config
 
@@ -116,7 +108,6 @@ def test_a_resumed_run_without_reward_base_is_padded_to_full_length():
 # ----------------------------------------------------------------- end to end
 
 _TINY = [
-    "trial_id=smoke",
     "env.n_envs=2",
     "env.max_steps=10",
     "params.n_steps=10",
@@ -135,18 +126,8 @@ _STACKS = {
 
 
 def _train(stack, group, tmp_path):
-    if GlobalHydra.instance().is_initialized():
-        GlobalHydra.instance().clear()
-    with initialize_config_dir(config_dir=str(CONF_DIR), version_base=None):
-        cfg = compose(
-            config_name="config", overrides=[f"env={group}", *_STACKS[stack], *_TINY]
-        )
-    args = train._build_dispatch_args(cfg, {"env": group, "model": stack})
-    args["results_dir"] = tmp_path
-    with jax.default_device(CPU):
-        _dispatch(**args)
-    with open(tmp_path / "smoke" / "logs" / "training_stats_finished.pkl", "rb") as f:
-        return pickle.load(f)
+    dispatch(group, [*_STACKS[stack], *_TINY], tmp_path, model_name=stack)
+    return load_stats(tmp_path)
 
 
 @pytest.mark.parametrize("stack", sorted(_STACKS))

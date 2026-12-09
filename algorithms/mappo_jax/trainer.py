@@ -14,7 +14,9 @@ The structure deliberately mirrors ``mappo_vanilla``'s trainer components:
   auto-resets), and bootstraps the final value from the last observation.
 - ``update_fn`` == ``MAPPOAgent.update`` (see ``mappo.ppo_update``).
 - ``eval_fn`` == ``PolicyEvaluator.evaluate``: deterministic parallel episodes,
-  per-episode returns accumulated until each episode first finishes.
+  per-episode returns accumulated until each episode first finishes. It
+  returns ``{"reward": mean return}``, plus ``"win_rate"`` for an env that
+  reports wins (``env_reports_wins``: SMAX).
 """
 
 from typing import Callable, NamedTuple
@@ -147,25 +149,56 @@ class EvalPolicy(NamedTuple):
     act: Callable
 
 
+def env_reports_wins(env) -> bool:
+    """Whether `env.step`'s `info` carries `won_episode` (SMAX: 1.0 on the
+    step the allies win). Decided by abstract evaluation of one reset and one
+    step with zero actions (no FLOPs), so it is static: `make_eval_fn` adds a
+    win rate only for such an env, and every other env evaluates exactly as
+    before."""
+    if getattr(env, "discrete", False):
+        actions = jnp.zeros((env.n_agents,), jnp.int32)
+    else:
+        actions = jnp.zeros((env.n_agents, env.action_dim))
+
+    def info_of_one_step(key):
+        return env.step(env.reset(key)[1], actions)[5]
+
+    return "won_episode" in jax.eval_shape(info_of_one_step, jax.random.PRNGKey(0))
+
+
+def eval_extra_keys(env) -> tuple[str, ...]:
+    """What `eval_fn` returns for `env` besides `"reward"`: `("win_rate",)`
+    for an env that reports wins, else nothing. The runner logs each as a
+    series beside `reward`."""
+    return ("win_rate",) if env_reports_wins(env) else ()
+
+
 def make_eval_fn(env, n_episodes: int, policy: EvalPolicy):
-    """Jitted `eval_fn(train_state, rng) -> mean team return` over `n_episodes`
+    """Jitted `eval_fn(train_state, rng) -> dict` over `n_episodes`
     deterministic parallel episodes (PolicyEvaluator parity).
+
+    The dict holds `"reward"`, the mean team return, and for an env that
+    reports wins (`env_reports_wins`) `"win_rate"`, the share of episodes won.
 
     Each env runs one episode for exactly `env.max_steps` steps (jit needs a
     static bound); finished episodes keep stepping with their rewards masked
     out, like vanilla's `finished`. Shared by `mappo_jax` and `rmappo_jax`.
     """
+    reports_wins = "win_rate" in eval_extra_keys(env)
 
     @jax.jit
     def eval_fn(train_state, rng: jax.Array):
         keys = jax.random.split(rng, n_episodes)
         obs, env_state = jax.vmap(env.reset)(keys)
         finished = jnp.zeros(n_episodes, dtype=bool)
-        episode_rewards = jnp.zeros(n_episodes)
+        # Per-episode sums: the team return, and the wins where reported.
+        totals = {"reward": jnp.zeros(n_episodes)}
+        if reports_wins:
+            totals["win_rate"] = jnp.zeros(n_episodes)
         carry = policy.init(train_state, n_episodes)
 
         def _eval_step(scan_carry, _):
-            obs, env_state, finished, episode_rewards, carry = scan_carry
+            obs, env_state, finished, totals, carry = scan_carry
             carry, actions = policy.act(train_state, carry, obs, env_state)
             next_obs, next_env_state, _, terminated, truncated, info = jax.vmap(
                 env.step
@@ -173,18 +206,23 @@ def make_eval_fn(env, n_episodes: int, policy: EvalPolicy):
             # Always score eval on the team reward: under difference rewards the
             # env's `reward` is per-agent, and a policy must still be judged by
             # what the team achieved.
-            reward = info["task_reward"]
-            episode_rewards = episode_rewards + jnp.where(finished, 0.0, reward)
+            per_step = {"reward": info["task_reward"]}
+            if reports_wins:
+                # 1 on the step every enemy dies, so an episode sums to 0 or 1.
+                per_step["win_rate"] = info["won_episode"]
+            totals = {
+                k: totals[k] + jnp.where(finished, 0.0, per_step[k]) for k in totals
+            }
             finished = finished | terminated | truncated
-            return (next_obs, next_env_state, finished, episode_rewards, carry), None
+            return (next_obs, next_env_state, finished, totals, carry), None
 
-        (_, _, _, episode_rewards, _), _ = jax.lax.scan(
+        (_, _, _, totals, _), _ = jax.lax.scan(
             _eval_step,
-            (obs, env_state, finished, episode_rewards, carry),
+            (obs, env_state, finished, totals, carry),
             None,
             length=env.max_steps,
         )
-        return episode_rewards.mean()
+        return {k: v.mean() for k, v in totals.items()}
 
     return eval_fn
 
@@ -196,7 +234,8 @@ def make_train(config: MAPPOConfig, env):
         init_fn(rng) -> RunnerState
         collect_fn(runner_state) -> (RunnerState, trajectory, last_value, rollout_stats)
         update_fn(runner_state, trajectory, last_value) -> (RunnerState, losses)
-        eval_fn(train_state, rng) -> mean episode return over n_eval_episodes
+        eval_fn(train_state, rng) -> {"reward": mean episode return over
+            n_eval_episodes, plus "win_rate" where the env reports wins}
         num_updates: total number of update iterations to run
     """
     n_agents = env.n_agents

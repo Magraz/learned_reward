@@ -1,0 +1,14 @@
+# @package _global_
+# mappo_mlp without the input LayerNorm (`model_params.use_feature_normalization:
+# false`): every network reads its input as the env gives it (the rovers'
+# actor and critic, and the POI manager's networks where there is a per-step
+# manager). The LayerNorms after each hidden layer and after the GRU stay.
+# Why: an input LayerNorm discards the input vector's common scale, so a
+# sensor reading with one nonzero entry looks the same at every distance
+# (CLAUDE.md, "Input LayerNorm hides distance").
+defaults:
+  - mappo_mlp
+  - _self_
+
+model_params:
+  use_feature_normalization: false

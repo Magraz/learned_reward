@@ -1,0 +1,10 @@
+# @package _global_
+# SMAX map 27m_vs_30m: 27 allied marines against 30, SMAC's largest
+# homogeneous map ("super hard" in StarCraft II's SMAC; SMAX's simplified
+# dynamics and heuristic enemy may differ). Everything else as in smax_3m (see
+# there).
+defaults:
+  - smax_3m
+  - _self_
+env:
+  map_name: 27m_vs_30m

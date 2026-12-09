@@ -25,6 +25,7 @@ from flax.serialization import from_bytes, to_bytes
 from algorithms.mappo_jax.mappo import create_train_state
 from algorithms.mappo_jax.trainer import (
     RunnerState,
+    eval_extra_keys,
     global_state_dim,
     global_state_fn,
     make_train,
@@ -117,6 +118,11 @@ class StatelessViewPolicy:
         return actions
 
 
+def _label(stat_name: str) -> str:
+    """A stats key as the progress lines print it: `win_rate` -> `Win rate`."""
+    return stat_name.replace("_", " ").capitalize()
+
+
 def make_env(env_config: dict):
     """Build the functional JAX env named by an `env:` config block.
 
@@ -134,10 +140,19 @@ def make_env(env_config: dict):
         from environments.rover.config import make_rover_env
 
         env = make_rover_env(env_config)
+    elif environment == EnvironmentEnum.SMAX:
+        # JaxMARL's SMAX (environments/smax): allies against the heuristic
+        # enemy, discrete actions with legal-action masks (`avail_actions`),
+        # SMAX's world state as the critic's input (`global_state`), dead
+        # allies flagged in `info["active"]`, and `info["won_episode"]` (the
+        # evaluation's win rate). Its builder validates the `env:` block.
+        from environments.smax.config import make_smax_env
+
+        env = make_smax_env(env_config)
     else:
         raise ValueError(
-            f"mappo_jax supports only '{EnvironmentEnum.ROVER}' "
-            f"(functional JAX API); got {environment!r}"
+            f"mappo_jax supports '{EnvironmentEnum.ROVER}' and "
+            f"'{EnvironmentEnum.SMAX}' (functional JAX API); got {environment!r}"
         )
     return env
 
@@ -418,6 +433,18 @@ class MAPPO_JAX_Runner:
             if checkpoint_loaded and stats_tracker.training_stats["reward_base"]
             else float("nan")
         )
+        # The evaluation's other results (`win_rate` where the env reports
+        # wins), carried forward like `reward`, so each series stays one value
+        # per update. Known before the first eval, so a resumed run appends
+        # them on every update too.
+        eval_extras = {
+            key: (
+                stats_tracker.training_stats[key][-1]
+                if checkpoint_loaded and stats_tracker.training_stats.get(key)
+                else float("nan")
+            )
+            for key in eval_extra_keys(self.env)
+        }
 
         for update in range(start_update, num_updates):
             collection_start = time.time()
@@ -436,12 +463,14 @@ class MAPPO_JAX_Runner:
             if update % eval_every == 0 or update == num_updates - 1:
                 eval_start = time.time()
                 eval_rng, eval_key = jax.random.split(eval_rng)
-                eval_reward = float(eval_fn(runner_state.train_state, eval_key))
+                evaluation = eval_fn(runner_state.train_state, eval_key)
+                eval_reward = float(evaluation["reward"])
+                eval_extras = {key: float(evaluation[key]) for key in eval_extras}
                 # The same key, so both evals start from the same spawns, and no
                 # extra split, so the eval RNG chain is unchanged.
                 if base_eval_fn is not None:
                     eval_reward_base = float(
-                        base_eval_fn(runner_state.train_state, eval_key)
+                        base_eval_fn(runner_state.train_state, eval_key)["reward"]
                     )
                 eval_time = time.time() - eval_start
             if base_eval_fn is None:
@@ -461,6 +490,7 @@ class MAPPO_JAX_Runner:
                 collection_time=collection_time,
                 update_time=update_time,
                 eval_time=eval_time,
+                eval_extras=eval_extras,
             )
 
             steps_per_second = steps_completed / elapsed_time if elapsed_time > 0 else 0
@@ -472,7 +502,11 @@ class MAPPO_JAX_Runner:
                     f"Episodes: {episodes_completed} | "
                     f"Reward: {eval_reward:.2f} | "
                     f"Reward base: {eval_reward_base:.2f} | "
-                    f"Time: {elapsed_time:.1f}s | "
+                    + "".join(
+                        f"{_label(key)}: {value:.2f} | "
+                        for key, value in eval_extras.items()
+                    )
+                    + f"Time: {elapsed_time:.1f}s | "
                     f"FPS: {steps_per_second:.1f} | "
                     f"Collection: {collection_time:.2f}s | "
                     f"Update: {update_time:.2f}s | "
@@ -738,10 +772,13 @@ class MAPPO_JAX_Runner:
         train_state = self._load_train_state()
         _, _, _, eval_fn, _ = self._make_train()
         key = jax.random.PRNGKey(self.rng_seed + 1)
-        reward = float(eval_fn(train_state, key))
+        evaluation = eval_fn(train_state, key)
+        reward = float(evaluation["reward"])
         print(f"Mean eval episode return: {reward:.2f}")
+        for name in eval_extra_keys(self.env):
+            print(f"Evaluation {_label(name).lower()}: {float(evaluation[name]):.2f}")
         base_eval_fn = self._base_eval_fn()
         if base_eval_fn is not None:
-            reward_base = float(base_eval_fn(train_state, key))
+            reward_base = float(base_eval_fn(train_state, key)["reward"])
             print(f"Mean eval episode return, POI order removed: {reward_base:.2f}")
         return reward

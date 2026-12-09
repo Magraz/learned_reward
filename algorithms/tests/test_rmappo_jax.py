@@ -37,6 +37,7 @@ from algorithms.rmappo_jax.mappo import (
 )
 from algorithms.rmappo_jax.network import GRULayer, evaluate_action
 from algorithms.rmappo_jax.trainer import critic_step, make_train
+from environments.smax import SMAXEnv
 from algorithms.rmappo_jax.types import (
     Model_Params,
     Params,
@@ -425,10 +426,16 @@ def test_ignoring_the_episode_masks_breaks_the_reevaluation():
     assert np.max(np.abs(np.asarray(values - critic_batch["old_value"]))) > 1e-4
 
 
-def test_first_minibatch_ratio_is_one():
+# SMAX (map 3m) as a real discrete env with legal-action masks, a world
+# state and dead allies: a mask used in sampling but not in the update (or the
+# reverse) breaks the ratio.
+@pytest.mark.parametrize(
+    "env", [ContinuousStub(), SMAXEnv("3m")], ids=["continuous_stub", "smax_3m"]
+)
+def test_first_minibatch_ratio_is_one(env):
     config = _config(n_epochs=1, n_minibatches=1)
     runner_state, trajectory, last_value, (update_fn, _) = _collect(
-        config, ContinuousStub(), n_rollouts=2
+        config, env, n_rollouts=2
     )
     _, losses = update_fn(runner_state, trajectory, last_value)
     np.testing.assert_allclose(float(losses["ratio"]), 1.0, atol=1e-6)
@@ -499,9 +506,12 @@ def test_terminations_are_not_bootstrapped():
     )
 
 
-def test_discrete_actions_respect_the_mask():
+@pytest.mark.parametrize(
+    "env", [DiscreteStub(), SMAXEnv("3m")], ids=["discrete_stub", "smax_3m"]
+)
+def test_discrete_actions_respect_the_mask(env):
     config = _config()
-    _, trajectory, _, _ = _collect(config, DiscreteStub(), n_rollouts=2)
+    _, trajectory, _, _ = _collect(config, env, n_rollouts=2)
     chosen = np.take_along_axis(
         np.asarray(trajectory.action_mask), np.asarray(trajectory.action)[..., None], -1
     )
@@ -523,7 +533,7 @@ def test_end_to_end(env, recurrent):
     assert any(float(jnp.abs(a - b).max()) > 0 for a, b in zip(before, after))
     assert all(np.isfinite(float(v)) for v in losses.values())
     assert float(state.train_state.value_norm.debiasing_term) > 0
-    assert np.isfinite(float(eval_fn(state.train_state, jax.random.PRNGKey(1))))
+    assert np.isfinite(float(eval_fn(state.train_state, jax.random.PRNGKey(1))["reward"]))
 
 
 # --------------------------------------------------------------- config

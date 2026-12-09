@@ -1,0 +1,8 @@
+# @package _global_
+# SMAX map 5m_vs_6m: 5 allied marines against 6, SMAC's standard asymmetric
+# "hard" map. Everything else as in smax_3m (see there).
+defaults:
+  - smax_3m
+  - _self_
+env:
+  map_name: 5m_vs_6m

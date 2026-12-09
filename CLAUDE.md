@@ -20,8 +20,11 @@ This repository was re-initialized on 2026-10-30 as one commit
 What remains:
 - **Training stacks:** `mappo_jax` and `rmappo_jax` (JAX). MAPPO =
   Multi-Agent Proximal Policy Optimization: PPO with a centralized critic.
-- **Environments:** only the rover domain (`environments/rover/`), plus the
-  shared sector binning in `environments/sectors.py`.
+- **Environments:** the rover domain (`environments/rover/`), the shared
+  sector binning in `environments/sectors.py`, and since 2026-12-08 SMAX
+  (`environments/smax/`, trained by `rmappo_jax` since the same day) with the
+  config helpers
+  both domains share (`environments/config.py`).
 - **Config (`conf/`):** algorithm groups `mappo_jax` and `rmappo_jax`, 5 rover
   env groups, 3 model groups (`mlp` for `mappo_jax`; `rmappo`, `mappo_mlp` for
   `rmappo_jax`), the seed list and the joblib launcher.
@@ -31,13 +34,16 @@ What remains:
 
 Removed, code and documentation alike: the PyTorch stacks `mappo` and
 `mappo_vanilla` (deleted 2026-10-30, after the re-initialization), the Box2D
-suite, the MJX (MuJoCo XLA) suite, the SMAX / SMAClite / SMACv2 StarCraft
-wrappers, `feudal_mappo_jax`, `simplified_feudal_mappo_jax`, the hierarchical
+suite, the MJX (MuJoCo XLA) suite, the SMAClite and SMACv2 StarCraft
+wrappers (SMAX, removed too, came back on 2026-12-08: see the SMAX section),
+`feudal_mappo_jax`, `simplified_feudal_mappo_jax`, the hierarchical
 skill controller, DCG (Deep Coordination Graphs) and its macro-action variant,
 the oracle difference rewards, and the `hypergraphs/` package. Their
 documentation, every measured result included, is the CLAUDE.md of commit
 `5dec808` (`git show 5dec808:CLAUDE.md`); the torch stacks' code is in that
-commit too. Results of removed environments are still on disk under
+commit too. The rest of the removed code is not in this repository's history:
+it is in the old project's repository, `/home/magraz/morphology-learning`.
+Results of removed environments are still on disk under
 `experiments/results/` (git-ignored).
 
 ### Fixes applied 2026-10-30
@@ -184,6 +190,10 @@ renders; `mappo_jax` with `model=mlp` trains and renders.
   parameter-removing key can, e.g. `model=rmappo
   model_params.use_feature_normalization=false evaluate=true`. Not fixed:
   comparing the file's keys with the template's would close it.
+- **`view=true` fails on SMAX runs** (2026-12-08, the author's choice: no
+  SMAX renderer yet). `scripts/view_results.sh`, which renders every
+  `experiments/results/<env>/<model>/<TRIAL>`, therefore lists each SMAX run
+  as failed and exits 1. Name the rover groups as arguments to skip them.
 - `conf/model/mlp.yaml` is missing again (found 2026-10-30, after the restore
   above; never committed), so `algorithm=mappo_jax model=mlp` fails with
   `Could not find 'model/mlp'`. Its content was `# @package _global_` and
@@ -207,7 +217,8 @@ renders; `mappo_jax` with `model=mlp` trains and renders.
 - `pyproject.toml` depends on `mujoco-mjx`, `mvlearn`, `seaborn`, `dill`,
   `gymnasium[box2d]`, `pygame-ce` and `scikit-learn`, which no live code
   imports. torch is still needed: `test_rmappo_jax.py` checks the GRU against
-  `torch.nn.GRU`. `jaxmarl` is used only by the standalone MPE demo script.
+  `torch.nn.GRU`. `jaxmarl` is used by the SMAX domain and the standalone MPE
+  demo script.
 - The virtual environment has both `jax-cuda12-*` and `jax-cuda13-*` plugins.
   Every run prints a `PJRT_Api already exists for device type cuda` traceback
   while JAX discovers them; it is non-fatal.
@@ -262,6 +273,8 @@ or `evaluate()`.
   - `conf/algorithm/{mappo_jax,rmappo_jax}.yaml` (plus the stale
     `mappo.yaml` / `mappo_vanilla.yaml`, see Loose ends);
   - `conf/env/rover_*.yaml` (5 variants, see the rover section);
+  - `conf/env/smax_*.yaml` (6 maps, `rmappo_jax`'s `rmappo` / `mappo_mlp`
+    groups only: see the SMAX section);
   - `conf/model/mlp.yaml` (`mappo_jax`), `conf/model/{rmappo,mappo_mlp}.yaml`
     and their `_diffrew` twins (`rmappo_jax`; the twins also set
     `env.reward.mode: difference_rewards`), and `conf/model/rmappo_manager.yaml`
@@ -299,8 +312,9 @@ or `evaluate()`.
   config.
 - **Adding an env group:** create `conf/env/<name>.yaml` with an `env:` block
   naming an `environment` that `mappo_jax.run.make_env` builds (add a branch and
-  an `EnvironmentEnum` member for a new environment). The rover builder
-  validates its keys (`make_rover_env` raises on any unknown key). A builder
+  an `EnvironmentEnum` member for a new environment). The rover and SMAX
+  builders validate their keys (`make_rover_env` / `make_smax_env` raise on
+  any unknown key, through `environments.config.checked_env_keys`). A builder
   that pulls named keys with `.get()` ignores a misspelled or misindented key
   silently; that once doubled a group's batch through an `n_steps` indented
   under `env:`.
@@ -537,6 +551,29 @@ notebook reads any of them. `reward` is the
 deterministic evaluation return; `total_steps`, `episodes`, timing series and
 the per-update losses ride alongside.
 
+`win_rate` (added 2026-12-08) is the share of the deterministic evaluation
+episodes won. It is logged only for an env that reports wins (SMAX), one value
+per update like `reward`.
+- `eval_fn(train_state, rng)` (`mappo_jax.trainer.make_eval_fn`, shared by
+  both stacks) returns a dict: `"reward"`, the mean team return, and, for an
+  env that reports wins, `"win_rate"`: the mean over episodes of
+  `info["won_episode"]` summed until the episode ends (0 or 1 each).
+  - `trainer.env_reports_wins(env)` decides it by abstract evaluation of one
+    reset and step (no FLOPs): does `info` hold `won_episode`?
+  - `trainer.eval_extra_keys(env)` names the extras (`("win_rate",)` or
+    none).
+- The train loop carries each extra forward between evaluations like
+  `reward`, appends it every update (`record_iteration(eval_extras=...)`), and
+  prints it on the progress line (`Win rate: 0.53`). A resume restores its
+  last value (NaN from a checkpoint without it). `evaluate=true` prints
+  `Evaluation win rate: ...`.
+- Any other env: the dict holds `reward` only, the evaluation computes what
+  it did before, and the stats gain no key.
+- Before 2026-12-08 `eval_fn` returned the mean return as a scalar. Its
+  callers now read `["reward"]`: the train loop, `evaluate()`, the
+  `reward_base` evaluation, the per-update manager's progress
+  (`rmappo_jax/trainer.py`) and the tests.
+
 `reward_base` (added 2026-11-05) is the same evaluation in the unmodified
 environment: one float per update, the length of `reward`, carried forward
 between evaluations the same way.
@@ -589,13 +626,15 @@ functional JAX environments: `reset(key) -> (obs, state)` and
 `step(state, actions) -> (obs, state, reward, terminated, truncated, info)`,
 obs `(n_agents, obs_dim)`, `info["task_reward"]` the team reward, no
 auto-reset. It was written as a logic mirror of the removed `mappo_vanilla`
-(torch), so runs from the old project are comparable. Its only environment now
-is the rover domain.
+(torch), so runs from the old project are comparable. Its environments are
+the rover domain and, since 2026-12-08, SMAX (trained through `rmappo_jax`
+only; `mappo_jax` on SMAX is untested, see the SMAX section).
 
 - **`run.make_env(env_config)`** has one branch per environment, each passing
   its constructor arguments explicitly; an unknown `environment` raises. The
-  `ROVER` branch hands the whole `env:` block to `make_rover_env`, which
-  validates it. `rmappo_jax` builds envs through the same function.
+  `ROVER` branch hands the whole `env:` block to `make_rover_env`, the `SMAX`
+  branch to `make_smax_env`; both validate it. `rmappo_jax` builds envs
+  through the same function.
 - **Cadence** (the removed vanilla `VecMAPPOTrainer.train`'s): jitted `collect_fn` resets all envs
   at the top of every rollout, scans `params.n_steps` (per-update batch
   `n_steps * n_envs`; default 1048 × 32 = 33,536), restarts envs that finish
@@ -1542,8 +1581,8 @@ wide concatenated state could fill a GPU (measured 12.3 GB at 16 agents with a
 critic now reads it once per env; not re-measured. Rover's state is
 `16 * n_agents` wide (256 at 16 rovers).
 
-**Checks:** `uv run pytest algorithms/tests/test_rmappo_jax.py -q` (36 tests,
-CPU stubs). They cover the GRU against
+**Checks:** `uv run pytest algorithms/tests/test_rmappo_jax.py -q` (38 tests,
+CPU stubs, and SMAX 3m for two of them). They cover the GRU against
 torch's `nn.GRU` through on-policy's `RNNLayer`, ValueNorm against a numpy
 transcription, Huber/mse, the clipped value `max`, inactive rows, batch-wide
 normalization, recurrent re-evaluation reproducing the rollout's log-probs to
@@ -1598,8 +1637,8 @@ A pure-JAX, physics-free 2D multi-rover world. Rovers steer; points of interest
 - **Trains with** `algorithm=rmappo_jax` (`model=rmappo` / `mappo_mlp`; the
   default config) or `algorithm=mappo_jax` (`model=mlp`).
   - The base group sets a literal `n_envs: 32`, inherited by every variant.
-    `make_rover_env` accepts it as a runner key (`config._RUNNER_KEYS`) and
-    ignores it.
+    `make_rover_env` accepts it as a runner key
+    (`environments.config.RUNNER_KEYS`) and ignores it.
   - What each rover trains on is `env.reward.mode` (see Default reward):
     `shared_reward` (default; `per_agent_rewards(env)` false, so both stacks'
     critics emit one team value) or `difference_rewards` (true: one value per
@@ -2039,8 +2078,8 @@ A pure-JAX, physics-free 2D multi-rover world. Rovers steer; points of interest
   under `rmappo_jax` (2 updates, CPU): critic head `(64, 16)`, reload through
   `evaluate=true`.
 
-  `load_env_config` composes `conf/config.yaml` with `env=<variant>`, the same
-  path as `train.py`. `make_rover_env` raises on
+  `load_env_config` (`environments/config.py`, shared with SMAX) composes
+  `conf/config.yaml` with `env=<variant>`, the same path as `train.py`. `make_rover_env` raises on
   unknown `env:` keys, unknown `dynamics` keys, unknown component types and
   unknown POI entry keys. `StaticPOIs` raises on a POI outside the arena or
   `coupling < 1`, and warns when `coupling > n_agents`.
@@ -2451,8 +2490,8 @@ A pure-JAX, physics-free 2D multi-rover world. Rovers steer; points of interest
     layouts).
 - `environments/rover/mpe_jax/mpe_introduction.py` is a standalone JaxMARL MPE
   (multi-agent particle environment) demo with random actions; it is not part
-  of the rover domain and nothing imports it. It is the only remaining user of
-  the `jaxmarl` package.
+  of the rover domain and nothing imports it. Besides the SMAX domain, it is
+  the only user of the `jaxmarl` package.
 - **Checks:** `uv run pytest algorithms/tests/test_rover_env.py -q` (211 tests
   with the 56 `_gs` groups and the 2 mask-figure tests, CPU; on 2026-11-16, 22
   fail on stale variant names (19 `rover_2poi_c2`, 3 `rover_4poi_c1234`), see
@@ -2470,7 +2509,9 @@ A pure-JAX, physics-free 2D multi-rover world. Rovers steer; points of interest
   min. On 2026-12-07, after the two mask keys and the unmasked manager
   reward, 385 passed and the same 3 failed, in 8.5 min; later that day,
   with the per-update manager's 19 tests, 404 passed and the same 3 failed,
-  in 9.0 min).
+  in 9.0 min. On 2026-12-08, with the SMAX tests and `eval_fn` returning a
+  dict, 435 passed and the same 3 failed, in 10.2 min; the SMAX state-types
+  test added after that run passes, so 436 now pass).
   `algorithms/tests/test_reward_base.py` (12 tests, CPU; since commit
   `c065da8` (2026-11-17) the two `_hidden` cases of
   `test_the_base_config_builds_the_unordered_group` fail. The base env keeps
@@ -2525,3 +2566,306 @@ A pure-JAX, physics-free 2D multi-rover world. Rovers steer; points of interest
   seeds or reaches its floor, a `_hidden` group its parent's floor, never
   abandons a POI); the PNG
   writers for every variant.
+
+## SMAX domain (`environments/smax/`, added 2026-12-08)
+
+SMAX is JaxMARL's JAX re-implementation of the StarCraft Multi-Agent Challenge
+(SMAC): two teams of StarCraft units fight in a 32 × 32 arena. We control the
+allies; the enemies are SMAX's built-in heuristic (`HeuristicEnemySMAX`), which
+walks toward the allies and attacks one in range. The code is a port of the old
+project's `SMAXAdapter`
+(`/home/magraz/morphology-learning/environments/smax/smax_env.py`), moved to
+the rover's interface.
+
+**Trains with `rmappo_jax` (wired 2026-12-08):**
+```
+uv run python train.py env=smax_3m model=rmappo trial_id=0      # GRU
+uv run python train.py env=smax_3m model=mappo_mlp trial_id=0   # feedforward
+```
+Outside training:
+```
+from environments.smax.config import load_smax_env
+env = load_smax_env("smax_3m", overrides=["env.max_steps=200"])
+```
+```
+uv run python -m environments.smax.rollout [--variants smax_3m ...] [--n-episodes 64] [--seed 0]
+```
+The second line plays random legal actions on every SMAX group (7.5 s on the
+CPU for the first four) and prints the widths and the table's last column
+below.
+
+- **Files.**
+  - `base.py`: `SMAXEnv`.
+  - `state.py`: `SMAXEnvState`.
+  - `config.py`: `make_smax_env`, `load_smax_env`, `list_variants` (the
+    `smax_` groups).
+  - `rollout.py`: `random_legal_actions`, `random_episodes`, the demo, and
+    `attack_if_possible` (a scripted policy: each ally attacks the first
+    enemy it may attack, else stops; the tests' winning policy).
+    The rover's `rollout.py` records POI budgets and headings, so it does not
+    serve SMAX.
+- **Interface: the rover's.** `reset(key) -> (obs, state)` and `step(state,
+  actions) -> (obs, state, reward, terminated, truncated, info)`, no
+  auto-reset.
+  - obs `(n_agents, observation_dim)`; `actions` `(n_agents,)` integer action
+    indices (`step` raises on another shape or a float dtype); `reward`
+    `(n_agents,)`.
+  - Attributes: `n_agents`, `n_enemies`, `observation_dim`, `action_dim`,
+    `discrete = True`, `max_steps`, `per_agent_rewards = False`,
+    `reward_mode = "shared_reward"`, `stop_action`, `map_name`, `agents`.
+- **What it reconciles** (SMAX differs on each point):
+  1. Dicts keyed by agent name → arrays stacked in `self.agents` order
+     (`ally_0`, `ally_1`, …), the one ordering used everywhere.
+  2. jaxmarl's `step` resets a finished episode at once → `step` calls
+     `step_env`, which does not.
+  3. One `done` → split on "a team is dead": `terminated = done & team
+     dead`, `truncated = done & ~team dead`. The two never fire together,
+     and their union is exactly SMAX's `done`. A battle that ends on the
+     last step is terminated.
+  4. SMAX's step takes a PRNG key (the heuristic enemy is random) → the key
+     rides in `SMAXEnvState` and is split every step. An episode is still a
+     function of its reset key and the actions.
+  5. SMAX's `info` is empty → `info` holds:
+     - `task_reward`: the team reward (a scalar), what evaluation scores;
+     - `active`: `(n_agents,)` float, 1 for an ally alive **before** the
+       step. The step's observation and action are the pre-step ones, so an
+       ally that acted and died in this step still made a decision;
+     - `won_episode`: 1.0 on the step every enemy dies while an ally lives.
+       Both teams dying in one step is a draw (0), as SMAX's bonus rule has
+       it.
+- ⚠ **`max_steps` is the episode length, as in the rover; jaxmarl's is one
+  step more (found 2026-12-08).**
+  - SMAX's `step_env_no_decode` computes `done = is_terminal(state)` from the
+    step counter before it increments it. So jaxmarl's `max_steps=N` ends an
+    episode on step N + 1.
+  - `SMAXEnv` passes `max_steps - 1` to jaxmarl, so `truncated` fires on step
+    `max_steps`. The stacks rely on that meaning (evaluation scans
+    `env.max_steps` steps). The counter is SMAX's only use of `max_steps`, and
+    SMAX's own `done` still decides every episode end.
+  - Consequence: our `max_steps: 100` episodes are one step shorter than
+    jaxmarl's own `max_steps=100` (101 steps), the setting of JaxMARL's
+    published SMAX baselines.
+- **Reward:** SMAX's dense team reward, the same for every ally, dead ones
+  included. It is the enemies' health removed this step (each unit's loss as
+  a fraction of its full health, averaged over the enemy team), plus
+  `won_battle_bonus` (1.0) on a win. A won episode therefore returns exactly
+  2.0 (checked). No difference rewards: `per_agent_rewards` is false.
+- **Actions** (discrete): 4 movement directions, stop (`stop_action` = 4),
+  then one attack per enemy.
+- **Hooks beyond the rover's interface.**
+  - `avail_actions(state)`: `(n_agents, action_dim)` float, 1 = legal. An
+    attack is legal only on a live enemy in range. A dead ally's only legal
+    action is stop, so no row is ever all zero.
+  - `global_state(state)` + `global_state_dim`, always: SMAX's world state,
+    every unit's features (health, position, cooldown, type, …) in the
+    arena's frame, allies and enemies alike. It is carried in the state, so
+    it always pairs with the observation it came with.
+  - Both stacks already read `avail_actions`, `global_state` and
+    `info["active"]` when an env has them (`mappo_jax/trainer.py`,
+    `rmappo_jax/trainer.py`).
+  - Not provided (rover only): `observe`, `step`'s `poi_mask` and
+    `agent_global_state`. The POI manager and `actor_sees_global_state`
+    therefore cannot run on SMAX.
+- **Config: one env group per map.** `conf/env/smax_3m.yaml` is the base.
+  `smax_5m_vs_6m`, `smax_3s5z`, `smax_smacv2_5_units`, and since 2026-12-08
+  (later the same day) `smax_27m_vs_30m` and `smax_6h_vs_8z`, inherit it
+  (`defaults: [smax_3m, _self_]`) and set only `map_name` (checked by the
+  integration test).
+  - Keys (`make_smax_env` raises on any other):
+    - `environment: smax`;
+    - `n_envs: 32`, a runner key the env ignores (see the rover's);
+    - `map_name`: it sets the number of allies and enemies, and with them
+      every width. `n_agents` is therefore not a key;
+    - `max_steps` (100);
+    - `enemy_shoots` (true; false: the enemy moves but never attacks);
+    - `attack_mode` (`closest` | `random`: the enemy's target choice);
+    - `see_enemy_actions` (true, SMAX's default: the allies observe each
+      unit's last move and target. The old project used false. The widths are
+      the same either way);
+    - `walls_cause_death` (true: a unit touching the arena edge dies);
+    - `won_battle_bonus` (1.0).
+  - Not supported: continuous actions (`action_type`), the zero-sum
+    self-play reward, and other enemies. Plain `SMAX` makes both teams
+    agents; the learned-policy enemy needs a policy object a yaml cannot
+    hold.
+  - SMACv2 maps (`smacv2_*`) draw unit types and spawn positions at random
+    on every reset.
+
+  | group | allies vs enemies | observation | world state | actions | random legal play |
+  |---|---|---|---|---|---|
+  | `smax_3m` | 3 vs 3 | 75 | 72 | 8 | 0.18, 0%, 100%, 17.8 |
+  | `smax_5m_vs_6m` | 5 vs 6 | 140 | 132 | 11 | 0.13, 0%, 100%, 18.5 |
+  | `smax_3s5z` | 8 vs 8 | 205 | 192 | 13 | 0.21, 0%, 98%, 55.5 |
+  | `smax_smacv2_5_units` | 5 vs 5 | 127 | 120 | 10 | 0.23, 0%, 100%, 33.8 |
+  | `smax_27m_vs_30m` | 27 vs 30 marines | 738 | 684 | 35 | 0.19, 0%, 100%, 24.2 |
+  | `smax_6h_vs_8z` | 6 hydralisks vs 8 zealots | 179 | 168 | 13 | 0.33, 0%, 98%, 36.8 |
+
+  The last column (64 episodes, seed 0, 2026-12-08) gives, in order: the mean
+  return (the team reward summed over an episode; at most 2.0, all enemy
+  health plus the win bonus); the share of episodes won; the share that ended
+  because a team died (the rest reached the time limit); and the mean length
+  in steps. Random allies die within 18-56 steps and never win: the floor a
+  trained policy must beat.
+  - **The homogeneous maps** (every ally the same unit type). jaxmarl 0.2.0
+    has 8: `3m`, `8m`, `25m`, `5m_vs_6m`, `10m_vs_11m`, `3s_vs_5z`,
+    `27m_vs_30m`, `6h_vs_8z`. `smax_3s5z` and `smax_smacv2_5_units` are not
+    homogeneous. The two hardest are labelled "super hard" in StarCraft II's
+    SMAC; SMAX's simplified dynamics and heuristic enemy may rate them
+    differently:
+    - `27m_vs_30m` is hard by scale: 27 agents, outnumbered by 3;
+    - `6h_vs_8z` is hard by tactics: 6 ranged hydralisks against 8 melee
+      zealots, which needs focused fire and staying out of reach.
+  - **Do battles fit in `max_steps: 100`? (checked 2026-12-08, 128 episodes,
+    time limit raised to 400.)** Yes, with a margin of about 3:
+    - Against the default enemy, every battle ends well within 100 steps,
+      under random legal play and under `attack_if_possible` (allies stand
+      and shoot when in range). Medians: 15-17 steps (`5m_vs_6m`), 21-24
+      (`27m_vs_30m`), 33-34 (`6h_vs_8z`); the longest was 77. Both policies
+      lose every battle.
+    - A win at full strength (`attack_if_possible` against enemies that
+      never shoot) takes 14-16 steps (`3m`), 16-18 (`5m_vs_6m`), 29-32
+      (`27m_vs_30m`) and 33-37 (`6h_vs_8z`).
+    - A real win with losses, or a policy that retreats while shooting
+      (rewarded on `6h_vs_8z`), takes longer. If a trained policy plateaus
+      there, rerun it with a larger `env.max_steps`. The check script is not
+      in the repository.
+  - **Cost of the two large maps** (`rmappo`, RTX 4080 SUPER, 2026-12-08,
+    4-update smoke runs). GPU memory is the whole GPU's peak minus the 1.5 GB
+    another process held.
+
+    | group | per update (collection + update) | 1e7 steps | GPU memory |
+    |---|---|---|---|
+    | `smax_27m_vs_30m` | 0.07 + 0.45 s | about 13.5 min | about 5.8 GB |
+    | `smax_6h_vs_8z` | 0.05 + 0.09 s | about 4 min | about 1.4 GB |
+- **jaxmarl version.** `pyproject.toml` pins `jaxmarl>=0.2.0`. A lower floor
+  once resolved silently to 0.0.2, whose observation is narrower (65 at 3m)
+  and trains without an error (see `git show 5dec808:CLAUDE.md`, SMAX
+  section). The interface test pins the 3m widths (75, 72, 8), so such a
+  downgrade fails it.
+  - The old project's `_compat.py` shim (it restored `jax.tree_map` and its
+    siblings) is not needed: jaxmarl 0.2.0's SMAX calls none of them
+    (checked under JAX 0.10.2).
+  - Importing jaxmarl prints "Importing submoduled environments... Skipping
+    import."; harmless.
+- **Shared config (`environments/config.py`, added 2026-12-08)**, used by
+  both domains' builders:
+  - `REPO_ROOT`, `CONF_DIR`;
+  - `RUNNER_KEYS` (`n_envs`);
+  - `checked_env_keys(env_cfg, allowed, environment, domain)`: drops the
+    runner keys, raises on an unknown key or a wrong `environment`;
+  - `list_variants(prefix)`;
+  - `load_env_config(variant, overrides)`.
+
+  `environments.rover.config` re-exports `REPO_ROOT`, `CONF_DIR` and
+  `load_env_config` and keeps its `list_variants()` (the `rover_` groups), so
+  its callers did not change.
+- **Training (wired 2026-12-08).** `mappo_jax.run.make_env` builds SMAX
+  through `make_smax_env`; `rmappo_jax` trains on it unchanged, because it
+  already read every hook SMAX publishes.
+  - What the stack uses:
+    - the legal-action masks in collection and evaluation (`avail_actions`);
+    - SMAX's world state as the critic's input (launch line `gs_dim=72 (env
+      hook: True)` at 3m, against 225 for the concatenated observations);
+    - `info["active"]`, so dead allies leave both losses
+      (`use_value_active_masks` / `use_policy_active_masks`, on by default);
+    - one team value (`per_agent_rewards` false, `reward_mode=shared_reward`).
+  - Model groups that run: `rmappo`, `mappo_mlp` and their `_noln` twins.
+  - Rejected with a `ValueError` before any results directory exists:
+    - `*_diffrew` (`make_smax_env`: "SMAX pays one team reward");
+    - every `rmappo_manager*` (`manager.validate_manager`: "needs an env with
+      POIs");
+    - `rmappo_actor_gs*` (`trainer.validate`: SMAX has no
+      `agent_global_state`).
+  - `view=true` is not implemented (the author's choice, 2026-12-08): it
+    raises `NotImplementedError: view() has no renderer for SMAXEnv` and
+    writes nothing (see Loose ends).
+  - Hyperparameters: the SMAX groups set no `params`, so runs use
+    `conf/algorithm/rmappo_jax.yaml` (on-policy's defaults): 200 steps × 32
+    envs per update with rollouts persisting across updates, 1e7 steps, 32
+    evaluation episodes every 25 updates, time limits terminal.
+  - `reward_base` copies `reward` (no base env), and the launch line says
+    "no POI order to remove".
+  - `win_rate` (see Training stacks) is logged beside `reward`. The
+    deterministic evaluation of an untrained policy already wins some
+    episodes (22-38% at 3m after 1-2 updates): its argmax repeats one legal
+    action, which is not random play.
+  - Speed (RTX 4080 SUPER, 3m, `rmappo`, measured 2026-12-08): 0.05 s
+    collection + 0.07 s update per 6,400-step update once compiled (about
+    5 s of compilation at the start).
+  - **First result (2026-12-08, one trial each, seed 118, 1e7 steps, the
+    default config):** both groups learn 3m. Final values are means over the
+    last 10% of updates. Random legal play returns 0.18 and wins 0%.
+
+    | group | final `reward` (max 2.0) | final `win_rate` | `win_rate` ≥ 0.5 / ≥ 0.9 first at | 1e7 steps took |
+    |---|---|---|---|---|
+    | `rmappo` | 1.96 | 0.96 | 0.17M / 1.13M steps | 4.9 min |
+    | `mappo_mlp` | 1.94 | 0.94 | 0.17M / 1.61M steps | 3.3 min |
+
+    The two ran at once on one RTX 4080 SUPER (median per update: `rmappo`
+    0.08 s collection + 0.12 s update, `mappo_mlp` 0.09 s + 0.02 s). One
+    trial each, so the groups are not compared. The run directories (trial
+    `sanity`) were deleted.
+  - ⚠ **A weakly typed leaf at reset recompiled the collector once (fixed
+    2026-12-08).** jaxmarl's heuristic enemy starts
+    `enemy_policy_state.last_attacked_enemy` from a Python int: a weakly
+    typed int32 that `step` returns strongly typed. The collector carries the
+    state from one call to the next, so its second call compiled again
+    (1.9 s). `SMAXEnv.reset` now casts every leaf to its own dtype, which
+    keeps the values and drops the weak type.
+  - `mappo_jax` builds SMAX through the same `make_env` and has the same
+    hooks, but is untested on it: its `mlp` model group is missing (see
+    Loose ends). It resets every env at each rollout, so it would need
+    `n_steps ≥ max_steps`.
+- **Not done:** a SMAX `view()` (the old adapter rendered GIFs with jaxmarl's
+  `SMAXVisualizer`, minutes per episode); an `agent_global_state` hook (for
+  `actor_gs`); a SMAX version of the POI manager (what would it mask?);
+  difference rewards (removing a unit changes the whole battle, not one
+  step's payout).
+- **Checks:** `uv run pytest algorithms/tests/test_smax_env.py
+  algorithms/tests/test_smax_training.py -q` (23 + 9 tests, CPU, about 40 s),
+  plus SMAX 3m as a parameter of two seam tests in `test_rmappo_jax.py`
+  (the sampled actions are legal; the first minibatch's PPO ratio is exactly
+  1, which a mask used in sampling but not in the update would break).
+  `test_smax_env.py`:
+  - Unit tests:
+    - the interface: the 3m widths, the shapes, one team reward for every
+      ally;
+    - step for step equal to jaxmarl's own `HeuristicEnemySMAX` fed the same
+      keys and actions over 8 random legal episodes: observations, world
+      state and rewards, and `terminated | truncated` equal to jaxmarl's
+      `done`;
+    - `terminated` exactly when a team is dead, never with `truncated`;
+    - the time limit truncates on step `max_steps` exactly (enemies that
+      never shoot, allies that stop);
+    - `won_episode` marks a win, with a return of exactly 2.0 (enemies that
+      never shoot, allies attacking whenever an attack is legal);
+    - legal actions: every row has one, the sampled action is legal, a dead
+      ally may only stop;
+    - `active` is "alive before the step";
+    - reset and step give states of the same types (fails without the
+      weak-type fix);
+    - `mappo_jax.trainer.restart_done_envs` restarts one env of four;
+    - 8 bad configs raise.
+  - Integration test: each `smax_*` group composes as the base plus its
+    `map_name`, builds, and plays 4 random legal episodes to their end.
+
+  `test_smax_training.py`:
+  - Unit tests:
+    - the evaluation counts wins: `attack_if_possible` against enemies that
+      never shoot gives `win_rate` 1.0 and `reward` 2.0; stopping gives 0 and
+      0 (the negative control);
+    - a rover env has no wins: `env_reports_wins` is false, and the
+      evaluation returns `reward` only;
+    - the critic's first layer reads the 72-wide world state.
+  - Integration tests, whole trials through `train.py`'s dispatch
+    (`algorithms/tests/_train_utils.py`, shared with `test_reward_base.py`),
+    tiny settings:
+    - `rmappo` and `mappo_mlp` each train 2 updates (`win_rate` as long as
+      `reward`, in [0, 1]), resume a third with `checkpoint=true` (the first
+      two values kept), print the win rate under `evaluate=true`, and raise
+      under `view=true`;
+    - `rmappo_diffrew`, `rmappo_manager` and `rmappo_actor_gs` raise, and the
+      results directory stays empty.
+  - Negative controls, checked by hand on 2026-12-08: without the
+    `max_steps - 1` the time-limit test fails, and with `active` read after
+    the step its test fails.

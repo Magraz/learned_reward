@@ -534,8 +534,8 @@ def make_train(config: RMAPPOConfig, env):
             # the manager under per_update. fold_in leaves `update_rng`'s use
             # by the rovers' update unchanged.
             eval_key = jax.random.fold_in(update_rng, 3)
-            before = eval_fn(runner_state.train_state, eval_key)
-            after = eval_fn(train_state, eval_key)
+            before = eval_fn(runner_state.train_state, eval_key)["reward"]
+            after = eval_fn(train_state, eval_key)["reward"]
             manager, manager_metrics = manager_lib.progress_manager_update(
                 runner_state.train_state.manager, update_mask, after - before, config
             )

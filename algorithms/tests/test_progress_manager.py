@@ -125,7 +125,7 @@ def test_one_mask_acts_on_every_step_of_the_update(mode):
         rover_traj.obs[0], masked if masks_observation else unmasked, atol=1e-6
     )
     np.testing.assert_allclose(
-        float(eval_fn(state.train_state, jax.random.PRNGKey(1))), 1.5, rtol=1e-5
+        float(eval_fn(state.train_state, jax.random.PRNGKey(1))["reward"]), 1.5, rtol=1e-5
     )
 
 
@@ -196,8 +196,8 @@ def test_the_reward_is_the_evaluation_delta_from_the_same_spawns():
 
     _, update_rng = jax.random.split(collected.rng)
     key = jax.random.fold_in(update_rng, 3)
-    before = float(eval_fn(collected.train_state, key))
-    after = float(eval_fn(updated.train_state, key))
+    before = float(eval_fn(collected.train_state, key)["reward"])
+    after = float(eval_fn(updated.train_state, key)["reward"])
     np.testing.assert_allclose(float(losses["manager_eval_before"]), before, rtol=1e-5, atol=1e-6)
     np.testing.assert_allclose(float(losses["manager_eval_after"]), after, rtol=1e-5, atol=1e-6)
     np.testing.assert_allclose(

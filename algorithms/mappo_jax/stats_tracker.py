@@ -63,6 +63,7 @@ class TrainingStatsTracker:
         update_time: float,
         eval_time: float,
         action_distribution: list | None = None,
+        eval_extras: dict | None = None,
     ) -> float:
         elapsed_time = time.time() - self.training_start_time
         self.total_training_time = elapsed_time
@@ -72,6 +73,11 @@ class TrainingStatsTracker:
         # The same evaluation in the unmodified env (the runners' base env, POI
         # order removed); a copy of `reward` when the env has no base env.
         self.training_stats["reward_base"].append(reward_base)
+        # The evaluation's other results (`win_rate` for an env that reports
+        # wins), one series each, carried forward like `reward` by the caller.
+        # Absent for every other env, so its stats gain no key.
+        for key, value in (eval_extras or {}).items():
+            self.training_stats[key].append(value)
         # Only recorded for discrete-action runs (e.g. the hierarchical skill
         # selector); left empty for continuous envs to keep the series clean.
         if action_distribution is not None:

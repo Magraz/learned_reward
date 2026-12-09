@@ -1,0 +1,10 @@
+# @package _global_
+# SMAX map 6h_vs_8z: 6 allied hydralisks (ranged) against 8 zealots (melee),
+# "super hard" in StarCraft II's SMAC: winning needs focused fire and staying
+# out of the zealots' reach. SMAX's simplified dynamics and heuristic enemy
+# may differ. Everything else as in smax_3m (see there).
+defaults:
+  - smax_3m
+  - _self_
+env:
+  map_name: 6h_vs_8z

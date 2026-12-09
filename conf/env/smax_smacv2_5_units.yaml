@@ -1,0 +1,9 @@
+# @package _global_
+# SMAX map smacv2_5_units: 5 units per team in the SMACv2 style, i.e. unit
+# types and spawn positions drawn at random on every reset. Everything else as
+# in smax_3m (see there).
+defaults:
+  - smax_3m
+  - _self_
+env:
+  map_name: smacv2_5_units

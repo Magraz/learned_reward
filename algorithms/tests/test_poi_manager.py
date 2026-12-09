@@ -115,7 +115,7 @@ def test_manager_with_16_pois_collects_updates_and_evaluates(recurrent):
     before = jax.tree.leaves(manager.actor_ts.params)
     after = jax.tree.leaves(updated.train_state.manager.actor_ts.params)
     assert any(np.any(np.asarray(a) != np.asarray(b)) for a, b in zip(before, after))
-    assert np.isfinite(float(eval_fn(updated.train_state, jax.random.PRNGKey(2))))
+    assert np.isfinite(float(eval_fn(updated.train_state, jax.random.PRNGKey(2))["reward"]))
 
 
 def _with_manager_bias(train_state, bias):
@@ -181,7 +181,7 @@ def test_manager_masks_the_reward_in_training_only(mode):
     # Evaluation takes the same mask, which can only hide POI 1 from the
     # rovers: 3 POIs x 0.1 x 5 steps in every mode.
     np.testing.assert_allclose(
-        float(eval_fn(state.train_state, jax.random.PRNGKey(1))), 1.5, rtol=1e-5
+        float(eval_fn(state.train_state, jax.random.PRNGKey(1))["reward"]), 1.5, rtol=1e-5
     )
 
 
@@ -400,7 +400,7 @@ def test_the_rovers_critic_reads_the_managers_mask(sees_mask, recurrent, mode):
     updated, losses = update_fn(after, (rover_traj, manager_traj), last_value)
     assert all(np.isfinite(float(v)) for v in losses.values())
     np.testing.assert_allclose(losses["ratio"], 1.0, atol=2e-6)
-    assert np.isfinite(float(eval_fn(updated.train_state, jax.random.PRNGKey(1))))
+    assert np.isfinite(float(eval_fn(updated.train_state, jax.random.PRNGKey(1))["reward"]))
 
 
 @pytest.mark.parametrize("flag", ["critic_sees_manager_mask", "actor_sees_global_state"])

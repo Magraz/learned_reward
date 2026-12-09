@@ -1,0 +1,31 @@
+# @package _global_
+# SMAX (JaxMARL's StarCraft Multi-Agent Challenge in JAX), map 3m: 3 allied
+# marines against 3 enemy marines driven by SMAX's built-in heuristic.
+#
+# The base SMAX group: the other smax_* groups inherit it
+# (`defaults: [smax_3m, _self_]`) and change only map_name.
+#
+# Trains with rmappo_jax (the default algorithm), model groups rmappo,
+# mappo_mlp and their _noln twins:
+#   uv run python train.py env=smax_3m model=rmappo trial_id=0
+# Evaluation logs `win_rate` beside `reward` (a won episode returns 2.0).
+# Rejected before training: the POI manager, actor_gs and _diffrew model
+# groups. view=true is not implemented for SMAX.
+# Outside training: environments.smax.config.load_smax_env("smax_3m"); random
+# play: `uv run python -m environments.smax.rollout --variants smax_3m`.
+# Every key below is checked by make_smax_env, so a typo raises.
+env:
+  environment: smax
+  # vmap width of the JAX collectors (a hyperparameter: batch = n_steps * n_envs),
+  # read by the runners, ignored by the env. Keep it equal across compared arms.
+  n_envs: 32
+  # The jaxmarl map. It sets the number of allies (n_agents) and enemies, and
+  # with them the observation, world-state and action widths. Not a key:
+  # n_agents.
+  map_name: 3m
+  max_steps: 100               # truncated fires here unless the battle ended
+  enemy_shoots: true           # false: the heuristic enemy moves but never attacks
+  attack_mode: closest         # enemy target choice: closest | random
+  see_enemy_actions: true      # observe each unit's last move and target (SMAX's default)
+  walls_cause_death: true      # a unit touching the arena edge dies
+  won_battle_bonus: 1.0        # paid on the step the last enemy dies, if an ally lives

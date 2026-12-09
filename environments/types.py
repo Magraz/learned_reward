@@ -14,3 +14,6 @@ class EnvironmentParams:
 
 class EnvironmentEnum(StrEnum):
     ROVER = "rover"
+    # JaxMARL's SMAX (environments/smax), built by `mappo_jax.run.make_env`;
+    # trained with rmappo_jax's `rmappo` / `mappo_mlp` model groups.
+    SMAX = "smax"

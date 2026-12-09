@@ -135,7 +135,7 @@ def test_the_rovers_actor_reads_its_global_state(sees_gs, manager, recurrent):
     updated, losses = update_fn(after, trajectory, last_value)
     assert all(np.isfinite(float(v)) for v in losses.values())
     np.testing.assert_allclose(losses["ratio"], 1.0, atol=2e-6)
-    assert np.isfinite(float(eval_fn(updated.train_state, jax.random.PRNGKey(1))))
+    assert np.isfinite(float(eval_fn(updated.train_state, jax.random.PRNGKey(1))["reward"]))
 
 
 def test_the_actor_input_carries_what_the_observation_does_not():
