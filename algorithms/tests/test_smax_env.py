@@ -26,6 +26,8 @@ from environments.smax.rollout import (
 )
 
 N_ENVS = 8
+# The manager's mask that hides enemy 1 of 3m's 3 (`SMAXEnv.observe`).
+HIDE_ENEMY_1 = jnp.array([True, False, True])
 
 
 @pytest.fixture(autouse=True, scope="module")
@@ -48,7 +50,8 @@ def episode(env):
     SMAX's defaults (which ``SMAXEnv``'s mirror) and ``max_steps - 1`` (see
     ``SMAXEnv.__init__``), and fed the keys ``SMAXEnv`` derives from its own.
     Envs are not reset when an episode ends. Arrays have leading axes
-    ``(env, step)``.
+    ``(env, step)``. Each step also records ``SMAXEnv.observe`` of the state
+    it reached: unmasked, with every enemy shown, and with enemy 1 hidden.
     """
     raw = HeuristicEnemySMAX(
         scenario=map_name_to_scenario("3m"), max_steps=env.max_steps - 1
@@ -93,6 +96,11 @@ def episode(env):
                 "alive_before": alive_before,
                 "allies_alive": alive[:n],
                 "enemies_alive": alive[n:],
+                "observed": env.observe(state),
+                "observed_all_shown": env.observe(state, jnp.ones(env.n_enemies, bool)),
+                "observed_hide_1": env.observe(state, HIDE_ENEMY_1),
+                "positions": state.env_state.state.unit_positions,
+                "sight": raw.unit_type_sight_ranges[state.env_state.state.unit_types],
             }
             return (state, raw_state, raw_key), out
 
@@ -100,6 +108,7 @@ def episode(env):
             body, (state, raw_state, raw_key), jax.random.split(action_key, env.max_steps)
         )
         out["reset_obs"], out["raw_reset_obs"] = obs, stack(raw_obs)
+        out["reset_observed"] = env.observe(state)
         out["reset_world_state"] = env.global_state(state)
         out["raw_reset_world_state"] = raw_obs["world_state"]
         return out
@@ -144,6 +153,43 @@ def test_matches_jaxmarl_step_for_step(episode):
     np.testing.assert_array_equal(
         episode["terminated"] | episode["truncated"], episode["raw_done"]
     )
+
+
+def test_observe_recomputes_what_reset_and_step_return(episode):
+    """The manager rebuilds the allies' observation from the state
+    (`SMAXEnv.observe`), so unmasked it must be the observation the env
+    returned."""
+    np.testing.assert_array_equal(episode["reset_observed"], episode["reset_obs"])
+    np.testing.assert_array_equal(episode["observed"], episode["obs"])
+
+
+def test_a_hidden_enemy_reads_as_out_of_sight(env, episode):
+    """Hiding enemy 1 zeroes its block of every ally's observation, SMAX's
+    encoding of an enemy out of sight, and leaves every other column. The
+    block is located from jaxmarl's layout (13 features per other unit, the
+    2 other allies first) and checked against the units' positions: where
+    the enemy is in sight, its relative position is the block's features 1-2."""
+    assert env.n_targets == env.n_enemies == 3
+    assert env.target_mask_gates_reward is False
+    n = env.n_agents
+    block = slice((n - 1 + 1) * 13, (n - 1 + 2) * 13)
+    obs, hidden = episode["obs"], episode["observed_hide_1"]
+
+    seen = np.abs(obs[..., block]).sum(-1) > 0  # (env, step, ally)
+    # Negative control: enemy 1 is in sight on some steps, so hiding it
+    # changes what the allies observe.
+    assert seen.any()
+    enemy_1 = episode["positions"][:, :, None, n + 1]
+    allies = episode["positions"][:, :, :n]
+    relative = (enemy_1 - allies) / episode["sight"][:, :, :n, None]
+    np.testing.assert_allclose(obs[..., block][..., 1:3][seen], relative[seen], atol=1e-5)
+
+    np.testing.assert_array_equal(hidden[..., block], 0.0)
+    rest = np.ones(env.observation_dim, dtype=bool)
+    rest[block] = False
+    np.testing.assert_array_equal(hidden[..., rest], obs[..., rest])
+    # Showing every enemy hides nothing.
+    np.testing.assert_array_equal(episode["observed_all_shown"], obs)
 
 
 def test_terminated_means_a_team_died_and_never_with_truncated(episode):

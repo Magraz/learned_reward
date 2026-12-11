@@ -4,12 +4,15 @@
 builds the ``_dispatch`` arguments with ``train._build_dispatch_args``, and runs
 the trial into a temporary results directory. ``load_stats`` reads the stats
 pickle it wrote. Used by the end-to-end tests (``test_reward_base.py``,
-``test_smax_training.py``).
+``test_smax_training.py``). ``with_manager_bias`` fixes the ``rmappo_jax``
+manager's mask, for the manager tests on the rover (``test_poi_manager.py``)
+and on SMAX (``test_smax_training.py``).
 """
 
 import pickle
 
 import jax
+import jax.numpy as jnp
 from hydra import compose, initialize_config_dir
 from hydra.core.global_hydra import GlobalHydra
 
@@ -53,3 +56,16 @@ def load_stats(results_dir, which="finished"):
     """The stats pickle (``which``: ``finished`` or ``checkpoint``)."""
     with open(results_dir / TRIAL / "logs" / f"training_stats_{which}.pkl", "rb") as f:
         return pickle.load(f)
+
+
+def with_manager_bias(train_state, bias):
+    """``train_state`` with the per-step manager head's bias set to ``bias``
+    ``(n_targets,)``. The head's kernel has gain 0.01, so the logits are about
+    the bias: +-20 shows or hides a target on every step."""
+    manager = train_state.manager
+    params = manager.actor_ts.params
+    head = {**params["params"]["action_out"], "bias": jnp.asarray(bias, jnp.float32)}
+    params = {**params, "params": {**params["params"], "action_out": head}}
+    return train_state._replace(
+        manager=manager._replace(actor_ts=manager.actor_ts.replace(params=params))
+    )

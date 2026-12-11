@@ -1,9 +1,21 @@
 """Learned POI manager for `rmappo_jax` (not part of on-policy).
 
+The mask covers the env's targets (`env.n_targets` of them): the POIs on the
+rover, the enemies on SMAX. "POI" below means a target; on SMAX, "the rovers"
+are the allies. The env side of the interface:
+- `n_targets`: the mask's width;
+- `observe(state, mask)`: the observation with every target the mask does not
+  show hidden (rover: the POI is not sensed; SMAX: the enemy's block of every
+  ally's observation is zeroed, as for an enemy out of sight);
+- `target_mask_gates_reward`: whether `step(state, actions, mask)` can gate
+  what the agents are paid by it (rover: yes; SMAX: no, so
+  `manager_masks_reward` is rejected there).
+
 Every step, before the rovers act, the manager reads the env's global state
 (rover `env.global_state: true`: rover positions, POI positions, POI remaining
-budgets) and draws a binary mask over the POIs, from one independent Bernoulli
-per POI. One key per thing the mask acts on, each on its own:
+budgets; SMAX: its world state, always published) and draws a binary mask over
+the targets, from one independent Bernoulli per target. One key per thing the
+mask acts on, each on its own:
 - `manager_masks_observation` (default on): the POIs it does not show are
   hidden from every rover, through `env.observe(state, poi_mask)`. By itself
   it changes only what the rovers sense; a hidden POI still pays.
@@ -84,11 +96,19 @@ def validate_manager(config: RMAPPOConfig, env):
     if not is_per_update(config) and not hasattr(env, "global_state"):
         raise ValueError(
             "use_poi_manager needs the env's global state: set "
-            "`env.global_state: true` (rover) in the env group"
+            "`env.global_state: true` (rover) in the env group (SMAX always "
+            "publishes it)"
         )
-    n_pois = getattr(env, "n_pois", None)
-    if n_pois is None:
-        raise ValueError("use_poi_manager needs an env with POIs (rover)")
+    if getattr(env, "n_targets", None) is None or not hasattr(env, "observe"):
+        raise ValueError(
+            "use_poi_manager needs an env whose mask has targets: POIs (rover) "
+            "or enemies (SMAX)"
+        )
+    if config.manager_masks_reward and not getattr(env, "target_mask_gates_reward", False):
+        raise ValueError(
+            "manager_masks_reward gates the reward by the manager's mask; this "
+            "env's step cannot (SMAX: the mask acts on the observation only)"
+        )
     if config.use_proper_time_limits:
         raise NotImplementedError(
             "use_poi_manager with use_proper_time_limits is not implemented"
@@ -104,7 +124,7 @@ def critic_input_dim(config: RMAPPOConfig, env) -> int:
     """Width of the rovers' critic input: the global state's, plus one column
     per POI when the critic reads the manager's mask
     (`critic_sees_manager_mask`)."""
-    extra = env.n_pois if config.critic_sees_manager_mask else 0
+    extra = env.n_targets if config.critic_sees_manager_mask else 0
     return global_state_dim(env) + extra
 
 
@@ -129,7 +149,7 @@ def critic_input(config: RMAPPOConfig, global_state, poi_mask):
 def init_manager(rng, config: RMAPPOConfig, env, num_updates: int) -> RMAPPOTrainState:
     """The manager's networks, optimizers and ValueNorm, its head biased
     toward showing POIs (`manager_init_bias` on each Bernoulli logit)."""
-    n_pois = env.n_pois
+    n_pois = env.n_targets
     gs_dim = global_state_dim(env)
     state = create_train_state(
         rng, manager_config(config), gs_dim, gs_dim, n_pois, True, num_updates,
@@ -254,7 +274,7 @@ class ProgressManagerState(NamedTuple):
 
 def init_progress_manager(config: RMAPPOConfig, env) -> ProgressManagerState:
     """Every logit at `manager_init_bias` (sigmoid(3) = 0.95 shown at 3.0)."""
-    logits = jnp.full((env.n_pois,), config.manager_init_bias, dtype=jnp.float32)
+    logits = jnp.full((env.n_targets,), config.manager_init_bias, dtype=jnp.float32)
     logits_ts = TrainState.create(
         apply_fn=None, params={"logits": logits},
         tx=optax.adam(config.manager_update_lr),

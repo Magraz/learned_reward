@@ -12,6 +12,7 @@ from algorithms.rmappo_jax.mappo import gather_minibatch, unroll
 from algorithms.rmappo_jax.network import evaluate_bernoulli, sample_bernoulli
 from algorithms.rmappo_jax.trainer import make_train, validate
 from algorithms.rmappo_jax.types import RMAPPOConfig
+from algorithms.tests._train_utils import with_manager_bias
 from environments.rover.config import load_rover_env
 
 
@@ -118,18 +119,6 @@ def test_manager_with_16_pois_collects_updates_and_evaluates(recurrent):
     assert np.isfinite(float(eval_fn(updated.train_state, jax.random.PRNGKey(2))["reward"]))
 
 
-def _with_manager_bias(train_state, bias):
-    """`train_state` with the manager head's bias set to `bias` `(P,)`. The
-    head's kernel has gain 0.01, so the logits are about the bias."""
-    manager = train_state.manager
-    params = manager.actor_ts.params
-    head = {**params["params"]["action_out"], "bias": jnp.asarray(bias, jnp.float32)}
-    params = {**params, "params": {**params["params"], "action_out": head}}
-    return train_state._replace(
-        manager=manager._replace(actor_ts=manager.actor_ts.replace(params=params))
-    )
-
-
 @pytest.mark.parametrize("mode", MASK_MODES)
 def test_manager_masks_the_reward_in_training_only(mode):
     """Under `manager_masks_reward` a POI the manager hides is left out of the
@@ -154,7 +143,7 @@ def test_manager_masks_the_reward_in_training_only(mode):
     init_fn, collect_fn, _, eval_fn, _ = make_train(config, env)
     state = init_fn(jax.random.PRNGKey(0))
     state = state._replace(
-        train_state=_with_manager_bias(state.train_state, [20.0, -20.0, 20.0])
+        train_state=with_manager_bias(state.train_state, [20.0, -20.0, 20.0])
     )
     _, (rover_traj, manager_traj), _, _ = collect_fn(state)
     np.testing.assert_array_equal(
@@ -262,7 +251,7 @@ def test_view_records_manager_masks_in_evaluation_order(masks_observation, tmp_p
     )
     ts = make_train(config, env)[0](jax.random.PRNGKey(0)).train_state
     # POI 1 hidden, POIs 0 and 2 shown, at every step.
-    ts = _with_manager_bias(ts, [3.0, -3.0, 3.0])
+    ts = with_manager_bias(ts, [3.0, -3.0, 3.0])
 
     key = jax.random.PRNGKey(4)
     policy = ManagedViewPolicy(ts, env, config)
@@ -336,7 +325,7 @@ def test_the_rovers_critic_reads_the_managers_mask(sees_mask, recurrent, mode):
     init_fn, collect_fn, update_fn, eval_fn, _ = make_train(config, env)
     state = init_fn(jax.random.PRNGKey(0))
     state = state._replace(
-        train_state=_with_manager_bias(state.train_state, [20.0, -20.0, 20.0])
+        train_state=with_manager_bias(state.train_state, [20.0, -20.0, 20.0])
     )
     gs_dim, n_pois = env.global_state_dim, env.n_pois
     width = gs_dim + n_pois if sees_mask else gs_dim

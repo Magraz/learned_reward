@@ -4,8 +4,11 @@
 # per_step`) it draws a mask over the POIs from the env's global state, and
 # the POIs it does not show are hidden from every rover
 # (`manager_masks_observation`). Both are the keys' defaults, set here so the
-# manager groups read as building blocks. Needs an env group with
-# `env.global_state: true` (e.g. rover_2a_3poi_c2_implicit_gs).
+# manager groups read as building blocks. Needs an env group with a global
+# state: a rover group with `env.global_state: true` (e.g.
+# rover_2a_3poi_c2_implicit_gs), or any smax_* group, where the mask covers
+# the enemies (a hidden enemy's block of every ally's observation is zeroed;
+# it can still be attacked).
 model_params:
   use_recurrent_policy: true
 

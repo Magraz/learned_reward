@@ -34,21 +34,30 @@ auto-reset. SMAX differs on each point; this class reconciles them:
 Beyond the rover's interface it publishes ``avail_actions(state)`` (legal
 actions) and, always, ``global_state(state)`` + ``global_state_dim`` (SMAX's
 own world state). The JAX training stacks read these hooks when an env has
-them. Not provided (rover only): ``observe``, ``step``'s ``poi_mask`` and
-``agent_global_state``, so the ``rmappo_jax`` POI manager and
-``actor_sees_global_state`` cannot run on SMAX.
+them.
+
+The ``rmappo_jax`` manager's targets are the enemies (``n_targets``, one mask
+bit per enemy). ``observe(state, target_mask)`` hides every enemy whose bit is
+false from every ally, by zeroing its block of the observation: SMAX's own
+encoding of an enemy out of sight or dead (see ``observe``). The mask acts on
+the observation only: a hidden enemy in range is still a legal attack, and
+``step`` cannot gate the reward by it (``target_mask_gates_reward``). Not
+provided (rover only): ``agent_global_state``, so ``actor_sees_global_state``
+cannot run on SMAX.
 
 Trains with ``algorithm=rmappo_jax`` (``mappo_jax.run.make_env`` builds it),
-model groups ``rmappo``, ``mappo_mlp`` and their ``_noln`` twins. Not
-supported: the POI manager, ``actor_sees_global_state`` and the ``_diffrew``
-groups (each raises before training), and ``view=true``. Random legal play on
-every SMAX group::
+model groups ``rmappo``, ``mappo_mlp``, ``rmappo_manager``,
+``rmappo_manager_critic_mask`` and their ``_noln`` twins. Not supported: the
+manager's reward gate (every ``*masks_reward*`` group),
+``actor_sees_global_state`` and the ``_diffrew`` groups (each raises before
+training), and ``view=true``. Random legal play on every SMAX group::
 
     uv run python -m environments.smax.rollout
 """
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jaxmarl.environments.smax import HeuristicEnemySMAX, map_name_to_scenario
 from jaxmarl.environments.smax.smax_env import MAP_NAME_TO_SCENARIO
 
@@ -85,6 +94,9 @@ class SMAXEnv:
     # one team value (`mappo_jax.trainer.per_agent_rewards`).
     per_agent_rewards = False
     reward_mode = "shared_reward"
+    # The `rmappo_jax` manager's mask acts on the observation only (`observe`):
+    # `step` takes no mask, so `manager_masks_reward` is rejected.
+    target_mask_gates_reward = False
 
     def __init__(
         self,
@@ -144,6 +156,9 @@ class SMAXEnv:
         # Stop is a dead unit's only legal action.
         self.stop_action = int(self._env.num_movement_actions) - 1
         self.global_state_dim = int(self._env.state_size)
+        # The `rmappo_jax` manager's targets: one mask bit per enemy.
+        self.n_targets = self.n_enemies
+        self._enemy_columns = self._enemy_observation_columns()
 
         # Abstract evaluation (no FLOPs): the declared widths must be what
         # reset emits, or a network built from them would fail later.
@@ -236,7 +251,55 @@ class SMAXEnv:
         and enemies alike. The centralized critic's input when wired."""
         return state.world_state
 
+    def observe(self, state, target_mask=None):
+        """``(n_agents, observation_dim)`` observations of ``state``: the
+        observation ``reset`` and ``step`` return, recomputed from the state.
+
+        ``target_mask`` ``(n_enemies,)`` bool, when given, hides every enemy
+        where it is false from every ally (the ``rmappo_jax`` manager's
+        action): its block of each ally's observation is zeroed, as SMAX
+        writes it for an enemy out of sight or dead, so the allies cannot
+        tell a hidden enemy from one they cannot see. It changes what the
+        allies sense, never what they may do: a hidden enemy in range is
+        still a legal attack (``avail_actions``).
+        """
+        obs = self._stack(self._env.get_obs(state.env_state))
+        if target_mask is None:
+            return obs
+        hidden = ~jnp.asarray(target_mask, dtype=bool)
+        hidden_columns = jnp.any(self._enemy_columns & hidden[:, None], axis=0)
+        return jnp.where(hidden_columns, jnp.zeros_like(obs), obs)
+
     # ------------------------------------------------------------ helpers
+
+    def _enemy_observation_columns(self):
+        """``(n_enemies, observation_dim)`` bool: row k marks enemy k's block
+        of an ally's observation.
+
+        jaxmarl's ``unit_list`` observation (``get_obs_unit_list``) is one
+        block of ``F = len(unit_features)`` per other ally, then one per enemy
+        in enemy order, then the ally's own features. Raises if the layout is
+        another, since the wrong columns would otherwise be zeroed silently.
+        """
+        observation_type = self._env.observation_type
+        if observation_type != "unit_list":
+            raise ValueError(
+                f"hiding enemies needs SMAX's 'unit_list' observation, got "
+                f"{observation_type!r}"
+            )
+        width = len(self._env.unit_features)
+        expected = (self.n_agents - 1 + self.n_enemies) * width + len(self._env.own_features)
+        if expected != self.observation_dim:
+            raise ValueError(
+                f"SMAX map {self.map_name!r}: the observation is "
+                f"{self.observation_dim} wide, but its unit_list layout gives "
+                f"{expected}; jaxmarl's layout changed"
+            )
+        columns = np.zeros((self.n_enemies, self.observation_dim), dtype=bool)
+        for k in range(self.n_enemies):
+            start = (self.n_agents - 1 + k) * width
+            columns[k, start : start + width] = True
+        return jnp.asarray(columns)
 
     def _stack(self, per_agent):
         """Stack a dict keyed by agent name in ``self.agents`` order.

@@ -10,6 +10,8 @@
 # Evaluation (reward, reward_base) and view stay ungated (the manager hides
 # POIs only from the observation there), so they compare with the other arms.
 # Needs an env group with `env.global_state: true`, as rmappo_manager does.
+# Rover only: SMAX's step cannot gate the reward by the mask, so every
+# *masks_reward* group raises on a smax_* group.
 defaults:
   - rmappo_manager
   - _self_

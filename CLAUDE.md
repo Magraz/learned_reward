@@ -274,12 +274,13 @@ or `evaluate()`.
     `mappo.yaml` / `mappo_vanilla.yaml`, see Loose ends);
   - `conf/env/rover_*.yaml` (5 variants, see the rover section);
   - `conf/env/smax_*.yaml` (6 maps, `rmappo_jax`'s `rmappo` / `mappo_mlp`
-    groups only: see the SMAX section);
+    and, since 2026-12-10, `rmappo_manager` / `rmappo_manager_critic_mask`
+    groups, each with its `_noln` twin: see the SMAX section);
   - `conf/model/mlp.yaml` (`mappo_jax`), `conf/model/{rmappo,mappo_mlp}.yaml`
     and their `_diffrew` twins (`rmappo_jax`; the twins also set
     `env.reward.mode: difference_rewards`), and `conf/model/rmappo_manager.yaml`
-    (`rmappo` plus the POI manager masking the observation, see the
-    rmappo_jax section), and
+    (`rmappo` plus the POI manager masking the observation: rover POIs, or
+    SMAX enemies since 2026-12-10, see the rmappo_jax section), and
     `conf/model/rmappo_manager_masks_reward.yaml` (`rmappo_manager` plus
     `manager_masks_reward`, same section), and
     `conf/model/rmappo_manager_masks_reward_only.yaml`
@@ -1007,11 +1008,29 @@ mask acts on (next bullets).
 ```
 uv run python train.py algorithm=rmappo_jax env=rover_2a_3poi_c2_implicit_gs model=rmappo_manager trial_id=0
 ```
-- **Input:** the env's global state, so the env group needs
-  `env.global_state: true` (see the rover section); `validate` raises
-  otherwise and with `use_proper_time_limits`.
-- **Action:** one independent Bernoulli show/hide output per POI, with
-  `n_pois` logits and no enumerated pattern table or eight-POI cap.
+- **Targets (2026-12-10).** The mask covers the env's targets: the POIs on
+  the rover, the enemies on SMAX (see the SMAX section). "POI" in this
+  section means a target. The config keys (`use_poi_manager`,
+  `manager_masks_*`), the model groups, the logged names
+  (`manager_pois_shown`, ...) and the code's `poi_mask` kept their names
+  (the rename would have changed about 20 yaml files, the tests and the
+  notebook's series without changing behaviour). The env side:
+  - `n_targets`: the mask's width. Rover: `n_pois` (set in
+    `BaseRoverEnv.__init__`). SMAX: `n_enemies`. The manager, its critic
+    input width and the runner's launch line read only this.
+  - `observe(state, mask)`: the observation with every target the mask does
+    not show hidden.
+  - `target_mask_gates_reward` (class attribute): whether `step(state,
+    actions, mask)` gates the pay by the mask. Rover true, SMAX false.
+    `manager.validate_manager` rejects `manager_masks_reward` when it is
+    false ("this env's step cannot").
+  - The trainer passes the mask positionally, so the hooks' argument names
+    differ (`poi_mask`, `target_mask`).
+- **Input:** the env's global state, so a rover env group needs
+  `env.global_state: true` (see the rover section; SMAX always publishes
+  it); `validate` raises otherwise and with `use_proper_time_limits`.
+- **Action:** one independent Bernoulli show/hide output per target, with
+  `n_targets` logits and no enumerated pattern table or eight-POI cap.
 - **What the mask acts on (2026-12-07): one key per target**, each on its own
   (the author's design: the keys build on each other).
 
@@ -2511,7 +2530,8 @@ A pure-JAX, physics-free 2D multi-rover world. Rovers steer; points of interest
   with the per-update manager's 19 tests, 404 passed and the same 3 failed,
   in 9.0 min. On 2026-12-08, with the SMAX tests and `eval_fn` returning a
   dict, 435 passed and the same 3 failed, in 10.2 min; the SMAX state-types
-  test added after that run passes, so 436 now pass).
+  test added after that run passes, so 436 now pass. On 2026-12-10, with the
+  SMAX manager's tests, 445 passed and the same 3 failed, in 9.9 min).
   `algorithms/tests/test_reward_base.py` (12 tests, CPU; since commit
   `c065da8` (2026-11-17) the two `_hidden` cases of
   `test_the_base_config_builds_the_unordered_group` fail. The base env keeps
@@ -2663,9 +2683,12 @@ below.
   - Both stacks already read `avail_actions`, `global_state` and
     `info["active"]` when an env has them (`mappo_jax/trainer.py`,
     `rmappo_jax/trainer.py`).
-  - Not provided (rover only): `observe`, `step`'s `poi_mask` and
-    `agent_global_state`. The POI manager and `actor_sees_global_state`
-    therefore cannot run on SMAX.
+  - `observe(state, target_mask=None)` and `n_targets` (= `n_enemies`,
+    added 2026-12-10): the `rmappo_jax` manager's hooks, see "The manager
+    on SMAX" below. `target_mask_gates_reward = False`.
+  - Not provided (rover only): `step`'s mask (the reward gate) and
+    `agent_global_state`. So `manager_masks_reward` and
+    `actor_sees_global_state` cannot run on SMAX.
 - **Config: one env group per map.** `conf/env/smax_3m.yaml` is the base.
   `smax_5m_vs_6m`, `smax_3s5z`, `smax_smacv2_5_units`, and since 2026-12-08
   (later the same day) `smax_27m_vs_30m` and `smax_6h_vs_8z`, inherit it
@@ -2769,13 +2792,70 @@ below.
     - `info["active"]`, so dead allies leave both losses
       (`use_value_active_masks` / `use_policy_active_masks`, on by default);
     - one team value (`per_agent_rewards` false, `reward_mode=shared_reward`).
-  - Model groups that run: `rmappo`, `mappo_mlp` and their `_noln` twins.
-  - Rejected with a `ValueError` before any results directory exists:
-    - `*_diffrew` (`make_smax_env`: "SMAX pays one team reward");
-    - every `rmappo_manager*` (`manager.validate_manager`: "needs an env with
-      POIs");
-    - `rmappo_actor_gs*` (`trainer.validate`: SMAX has no
-      `agent_global_state`).
+  - Model groups that run: `rmappo`, `mappo_mlp`, and since 2026-12-10
+    `rmappo_manager` and `rmappo_manager_critic_mask` (see "The manager on
+    SMAX" below), each with its `_noln` twin.
+    The `_noln` twins of `rmappo` and `mappo_mlp` were smoke-trained on
+    `smax_3m` on 2026-12-10 (2 updates, CPU); their saved networks have no
+    input LayerNorm and keep `fc_norm_*` and `rnn_norm`.
+  - Rejected with a `ValueError` before any results directory exists (all
+    28 model groups composed with `smax_3m` and run through the env builder
+    and `trainer.validate`, 2026-12-10 after the manager change: these 20
+    raise, the 8 above pass):
+    - `*_diffrew`, 4 groups (`make_smax_env`: "SMAX pays one team reward");
+    - every `*masks_reward*` group, 12, the per-update bandit included
+      (`manager.validate_manager`: "manager_masks_reward gates the reward by
+      the manager's mask; this env's step cannot");
+    - `rmappo_actor_gs*` and `rmappo_manager_actor_gs*`, 4
+      (`trainer.validate`: SMAX has no `agent_global_state`).
+  - **The manager on SMAX (added 2026-12-10, the author's design).** The
+    manager's targets are the enemies. Every step it reads SMAX's world
+    state and draws one show/hide bit per enemy.
+    - **What hiding does.** `SMAXEnv.observe(state, target_mask)` zeroes a
+      hidden enemy's block in every ally's observation. SMAX writes that
+      same all-zero block for an enemy out of sight or dead, so to the
+      allies a hidden enemy reads as one they cannot see.
+    - **Layout.** An ally's observation (jaxmarl's `unit_list`) is
+      `F = len(unit_features)` features (13) per other ally, then per enemy
+      in enemy order, then its own features.
+      `SMAXEnv._enemy_observation_columns` builds the enemy columns once and
+      raises if jaxmarl's layout changes (another `observation_type`, or a
+      width that does not add up), since the wrong columns would otherwise
+      be zeroed silently.
+    - **The observation only** (the author's choice).
+      - A hidden enemy in range stays a legal attack (`avail_actions` is
+        unchanged), the analogue of a hidden POI that still pays. Hiding
+        discourages shooting it but cannot prevent it.
+      - The reward is never gated by the mask: `manager_masks_reward` is
+        rejected. The gate would be well defined, because SMAX's reward is
+        a sum over enemies (each one's health lost, as a fraction of its
+        full health, divided by the number of enemies) plus the win bonus.
+        It was left for later (the author's choice).
+    - `observe` recomputes the observation from the state (jaxmarl's
+      `get_obs`), as the rover's does. Unmasked, it equals what `reset` and
+      `step` return (tested).
+    - Evaluation applies the manager's most likely mask to the observation,
+      as on the rover, so `reward` and `win_rate` score the managed allies.
+    - ⚠ **Partial leak through teammates (not fixed).** A teammate's block
+      carries its "last targeted" feature: its previous attack action
+      divided by the largest action index. An ally can therefore still read
+      which enemy a teammate shot last step, hidden or not.
+    - ⚠ **The start hides more on large maps.** Each enemy starts shown
+      with probability sigmoid(3) = 0.95 (`manager_init_bias`). Every enemy
+      is shown on 0.95³ = 86% of steps at 3m, but on only
+      0.95³⁰ ≈ 21% at `27m_vs_30m`.
+    - **Cost** (RTX 4080 SUPER, `smax_27m_vs_30m`, 2026-12-10, median of 5
+      updates after the compiling one): `rmappo` 0.071 s collection +
+      0.440 s update, `rmappo_manager` 0.082 s + 0.459 s, about 6% more.
+    - **Smoke-verified 2026-12-10** (CPU, `smax_3m`, both groups, through
+      `train.py`):
+      - trains 2 updates, resumes a third with `checkpoint=true`, and
+        `evaluate=true` prints the win rate;
+      - the launch line reads `poi_manager=on | 3 Bernoulli show/hide
+        outputs (one per target: SMAXEnv)`, and `critic sees mask: on
+        (critic input 72 + 3)` under the `_critic_mask` group.
+
+      No training result.
   - `view=true` is not implemented (the author's choice, 2026-12-08): it
     raises `NotImplementedError: view() has no renderer for SMAXEnv` and
     writes nothing (see Loose ends).
@@ -2818,11 +2898,12 @@ below.
     `n_steps ≥ max_steps`.
 - **Not done:** a SMAX `view()` (the old adapter rendered GIFs with jaxmarl's
   `SMAXVisualizer`, minutes per episode); an `agent_global_state` hook (for
-  `actor_gs`); a SMAX version of the POI manager (what would it mask?);
-  difference rewards (removing a unit changes the whole battle, not one
+  `actor_gs`); the manager's reward gate (`step` gating the damage dealt to
+  hidden enemies, see "The manager on SMAX"); difference rewards (removing a unit changes the whole battle, not one
   step's payout).
 - **Checks:** `uv run pytest algorithms/tests/test_smax_env.py
-  algorithms/tests/test_smax_training.py -q` (23 + 9 tests, CPU, about 40 s),
+  algorithms/tests/test_smax_training.py -q` (25 + 14 tests, CPU, about
+  65 s),
   plus SMAX 3m as a parameter of two seam tests in `test_rmappo_jax.py`
   (the sampled actions are legal; the first minibatch's PPO ratio is exactly
   1, which a mask used in sampling but not in the update would break).
@@ -2845,7 +2926,14 @@ below.
     - reset and step give states of the same types (fails without the
       weak-type fix);
     - `mappo_jax.trainer.restart_done_envs` restarts one env of four;
-    - 8 bad configs raise.
+    - 8 bad configs raise;
+    - `observe(state)` equals the observation `reset` and `step` returned,
+      over the 8 episodes;
+    - hiding enemy 1 zeroes its block in every ally's observation and leaves
+      every other column. Where enemy 1 is in sight, the block's features 1-2
+      equal its position relative to the ally over the sight range, which
+      ties the block to enemy 1. Negative control: enemy 1 is in sight on
+      some steps. An all-shown mask equals no mask.
   - Integration test: each `smax_*` group composes as the base plus its
     `map_name`, builds, and plays 4 random legal episodes to their end.
 
@@ -2856,16 +2944,30 @@ below.
       0 (the negative control);
     - a rover env has no wins: `env_reports_wins` is false, and the
       evaluation returns `reward` only;
-    - the critic's first layer reads the 72-wide world state.
+    - the critic's first layer reads the 72-wide world state;
+    - the manager hides an enemy from what the allies train on. With head
+      biases (20, −20, 20), enemy 1's block of every stored observation is
+      zero for 60 steps × 4 envs, and the first step's equals the env's
+      observation with that block zeroed. The update and the evaluation run
+      on that rollout. Negative control: with the initial head, the block is
+      nonzero on some steps. The bias helper, `with_manager_bias`, lives in
+      `_train_utils.py`, shared with `test_poi_manager.py`.
   - Integration tests, whole trials through `train.py`'s dispatch
     (`algorithms/tests/_train_utils.py`, shared with `test_reward_base.py`),
     tiny settings:
-    - `rmappo` and `mappo_mlp` each train 2 updates (`win_rate` as long as
+    - `rmappo`, `mappo_mlp`, `rmappo_manager` and
+      `rmappo_manager_critic_mask` each train 2 updates (`win_rate` as long as
       `reward`, in [0, 1]), resume a third with `checkpoint=true` (the first
       two values kept), print the win rate under `evaluate=true`, and raise
       under `view=true`;
-    - `rmappo_diffrew`, `rmappo_manager` and `rmappo_actor_gs` raise, and the
+    - `rmappo_diffrew`, `rmappo_manager_masks_reward`,
+      `rmappo_manager_masks_reward_only_per_update`,
+      `rmappo_manager_actor_gs` and `rmappo_actor_gs` raise, and the
       results directory stays empty.
   - Negative controls, checked by hand on 2026-12-08: without the
     `max_steps - 1` the time-limit test fails, and with `active` read after
-    the step its test fails.
+    the step its test fails. On 2026-12-10:
+    - the block of enemy 1 matches enemy 1's positions only, not enemy 0's
+      or enemy 2's;
+    - with `observe` ignoring the mask, the hidden block of the stored
+      observations had 1,598 nonzero entries instead of 0.

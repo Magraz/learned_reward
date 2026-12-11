@@ -22,7 +22,8 @@ Rollouts follow on-policy's shared runner (`runner/shared/*_runner.py`):
   used instead: the real successor is valued before the restart, through the
   critic's advanced hidden state, and `gamma * V` is added to the reward.
 - With `use_poi_manager` (not on-policy's, see `manager.py`), the manager
-  draws a POI mask every step before the rovers act, and the trajectory and
+  draws a mask over the env's targets (rover POIs, SMAX enemies; called POIs
+  below) every step before the rovers act, and the trajectory and
   bootstrap value become (rovers', manager's) pairs, each trained by its own
   `ppo_update`. Under `manager_masks_observation` (default on) the rovers act
   on the masked observation. Under `manager_masks_reward` the mask gates

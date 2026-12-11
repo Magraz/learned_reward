@@ -70,6 +70,11 @@ class BaseRoverEnv:
 
     action_dim = 2
     discrete = False
+    # The `rmappo_jax` manager's targets are the POIs (`n_targets`, set in
+    # `__init__`), and `step(state, actions, poi_mask)` can gate the rovers'
+    # pay by its mask (`manager_masks_reward`). SMAX's targets are its enemies
+    # and its `step` cannot gate (`environments.smax.base.SMAXEnv`).
+    target_mask_gates_reward = True
 
     def __init__(
         self,
@@ -128,6 +133,8 @@ class BaseRoverEnv:
         self.n_pois = int(
             jax.eval_shape(lambda k: self.pois.init(k, self), key).position.shape[0]
         )
+        # The width of the `rmappo_jax` manager's mask: one bit per POI.
+        self.n_targets = self.n_pois
         self.observation_dim = int(self.observation.obs_dim)
         if not isinstance(global_state, bool):
             raise ValueError(f"global_state must be true or false, got {global_state!r}")

@@ -1,7 +1,8 @@
 """Training `rmappo_jax` on SMAX (environments/smax).
 
 Unit tests cover the evaluation's win rate (`make_eval_fn`,
-`env_reports_wins`) and the critic's input on SMAX. The integration tests run
+`env_reports_wins`), the critic's input on SMAX, and the manager hiding an
+enemy from what the allies act and train on. The integration tests run
 whole trials through `train.py`'s dispatch (`_train_utils`): train, resume,
 evaluate and view for the supported model groups, and the rejection of the
 unsupported ones. The masked-action and first-ratio seam tests run on SMAX in
@@ -18,7 +19,7 @@ import pytest
 from algorithms.mappo_jax.trainer import EvalPolicy, env_reports_wins, make_eval_fn
 from algorithms.rmappo_jax.trainer import make_train
 from algorithms.rmappo_jax.types import RMAPPOConfig
-from algorithms.tests._train_utils import CPU, dispatch, load_stats
+from algorithms.tests._train_utils import CPU, dispatch, load_stats, with_manager_bias
 from environments.rover.config import load_rover_env
 from environments.smax import SMAXEnv
 from environments.smax.rollout import attack_if_possible
@@ -79,6 +80,41 @@ def test_the_critic_reads_the_world_state():
     assert first_layer["kernel"].shape[0] == env.global_state_dim == 72
 
 
+def test_the_manager_hides_an_enemy_from_what_the_allies_train_on():
+    """The per-step manager's head hides enemy 1 of 3 on every step (logit
+    about -20): enemy 1's block of every ally's stored observation is zero on
+    every step, and the first step's is the env's observation with that
+    block zeroed. With the head as initialized (every enemy shown with
+    probability 0.95), the block is nonzero on some steps: the negative
+    control."""
+    env = SMAXEnv("3m")
+    config = RMAPPOConfig(
+        use_poi_manager=True, use_recurrent_policy=False, n_envs=4, n_steps=60,
+        n_total_steps=240, n_epochs=1, n_minibatches=1, hidden_size=8,
+        n_eval_episodes=2,
+    )
+    init_fn, collect_fn, update_fn, eval_fn, _ = make_train(config, env)
+    state = init_fn(jax.random.PRNGKey(0))
+    block = slice((env.n_agents - 1 + 1) * 13, (env.n_agents - 1 + 2) * 13)
+
+    _, (shown_traj, _), _, _ = collect_fn(state)
+    assert np.abs(np.asarray(shown_traj.obs[..., block])).sum() > 0
+
+    hidden_state = state._replace(
+        train_state=with_manager_bias(state.train_state, [20.0, -20.0, 20.0])
+    )
+    _, (rover_traj, manager_traj), last_value, _ = collect_fn(hidden_state)
+    np.testing.assert_array_equal(
+        manager_traj.action[..., 0, :], np.broadcast_to([True, False, True], (60, 4, 3))
+    )
+    np.testing.assert_array_equal(rover_traj.obs[..., block], 0.0)
+    first = jax.vmap(env.observe)(state.env_state)
+    np.testing.assert_array_equal(rover_traj.obs[0], first.at[..., block].set(0.0))
+    # The update and the evaluation run on the masked rollout.
+    updated, _ = update_fn(hidden_state, (rover_traj, manager_traj), last_value)
+    assert np.isfinite(float(eval_fn(updated.train_state, jax.random.PRNGKey(1))["reward"]))
+
+
 # ----------------------------------------------------------- integration
 
 # 2 updates of 10 steps x 2 envs, an evaluation after each.
@@ -93,7 +129,9 @@ _TINY = [
 ]
 
 
-@pytest.mark.parametrize("model", ["rmappo", "mappo_mlp"])
+@pytest.mark.parametrize(
+    "model", ["rmappo", "mappo_mlp", "rmappo_manager", "rmappo_manager_critic_mask"]
+)
 def test_a_trial_trains_resumes_evaluates_and_has_no_view(model, tmp_path, capsys):
     run = [f"model={model}", *_TINY]
     dispatch("smax_3m", run, tmp_path, model)
@@ -121,7 +159,9 @@ def test_a_trial_trains_resumes_evaluates_and_has_no_view(model, tmp_path, capsy
     ("model", "message"),
     [
         ("rmappo_diffrew", "difference rewards"),
-        ("rmappo_manager", "needs an env with POIs"),
+        ("rmappo_manager_masks_reward", "this env's step cannot"),
+        ("rmappo_manager_masks_reward_only_per_update", "this env's step cannot"),
+        ("rmappo_manager_actor_gs", "actor_sees_global_state"),
         ("rmappo_actor_gs", "actor_sees_global_state"),
     ],
 )

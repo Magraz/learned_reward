@@ -236,8 +236,9 @@ class RMAPPO_JAX_Runner(MAPPO_JAX_Runner):
         )
         if config.use_poi_manager:
             print(
-                f"  poi_manager=on | {self.env.n_pois} Bernoulli show/hide outputs "
-                f"| init logit bias {config.manager_init_bias} per POI "
+                f"  poi_manager=on | {self.env.n_targets} Bernoulli show/hide outputs "
+                f"(one per target: {type(self.env).__name__}) "
+                f"| init logit bias {config.manager_init_bias} per target "
                 f"| masks observation: "
                 + ("on" if config.manager_masks_observation else "off")
                 + " | masks reward: "
@@ -249,7 +250,7 @@ class RMAPPO_JAX_Runner(MAPPO_JAX_Runner):
                 + " | critic sees mask: "
                 + (
                     f"on (critic input {global_state_dim(self.env)} + "
-                    f"{self.env.n_pois})"
+                    f"{self.env.n_targets})"
                     if config.critic_sees_manager_mask
                     else "off"
                 )
@@ -304,7 +305,7 @@ class RMAPPO_JAX_Runner(MAPPO_JAX_Runner):
             and config.use_poi_manager
             and is_per_update(config)
         ):
-            poi_mask = jnp.ones((global_state.shape[0], self.env.n_pois), dtype=bool)
+            poi_mask = jnp.ones((global_state.shape[0], self.env.n_targets), dtype=bool)
         return critic_input(config, global_state, poi_mask)
 
     # ------------------------------------------------------------------ io
