@@ -7,6 +7,7 @@ env:
   world_size: [20.0, 20.0]           # arena width, height
   spawn_region: [8.0, 12.0, 8.0, 12.0] # x_min, x_max, y_min, y_max (uniform)
   pois:
+    enforce_order: true               # the base group sets false
     entries:
       - {position: [10.0, 12.0], coupling: 8, order: 0}
       - {position: [15.0, 17.0], coupling: 4, order: 1}

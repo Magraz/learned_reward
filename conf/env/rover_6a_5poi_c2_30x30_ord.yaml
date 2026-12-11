@@ -1,0 +1,10 @@
+# @package _global_
+# rover_2a_5poi_c2_30x30_ord (see it for the layout and the order) with 6
+# rovers. Every coupling stays 2. The enforced order lets only one POI pay at a
+# time, so the other pairs can only move ahead and wait at a later POI.
+defaults:
+  - rover_2a_5poi_c2_30x30_ord
+  - _self_
+
+env:
+  n_agents: 6

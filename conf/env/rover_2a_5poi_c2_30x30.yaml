@@ -1,27 +1,27 @@
 # @package _global_
-# Rover domain: a plus-shaped layout with an enforced clockwise order that ends
-# in the middle. 2 rovers, 5 POIs of coupling 2 (the whole team must be inside a
-# POI for it to pay, so one POI pays at a time), 30x30 arena, global sensing,
-# used-up POIs still sensed.
-#   P0 top (15, 25), P1 right (25, 15), P2 bottom (15, 5), P3 left (5, 15):
-#   10 units from the centre, 5 from the wall, 14.1 from their neighbours.
-#   P4 centre (15, 15), last.
-# The order is clockwise as the figures draw the arena (y up): P0 -> P1 -> P2
-# -> P3 -> P4. It is enforced (`enforce_order: true`): a POI pays only once
-# every POI of a lower order is used up. Nothing is hidden, so the rovers sense
-# every POI from step 0, locked or used up alike.
-# The team spawns in a 4x4 box centred on P4, so the POI nearest the start is
-# the one that pays last. The layout is symmetric, so no order is implied by
-# distances or values; the `order` key alone sets it.
-# Paying steps: 5 POIs x value 1.0 / rate 0.1 = 50 in every order.
-# Everything the design depends on is pinned here, not inherited.
+# Rover domain: a plus-shaped layout with no order. 2 rovers, 5 POIs of
+# coupling 2 (the whole team must be inside a POI for it to pay, so one POI
+# pays at a time), 30x30 arena, global sensing, used-up POIs still sensed.
+#   P0 top (15, 27), P1 right (27, 15), P2 bottom (15, 3), P3 left (3, 15):
+#   12 units from the centre, 3 from the wall, 17.0 from their neighbours;
+#   value 1.0 at rate 0.1 (10 paying steps each).
+#   P4 centre (15, 15): value 4.0 at rate 0.2 (20 paying steps), half of the
+#   maximum return, 8.0.
+# The team spawns in a 4x4 box centred on P4. No POI sets an `order`, so any
+# visiting order pays, with the same 60 paying steps in every order.
+# rover_2a_5poi_c2_30x30_ord adds a clockwise order that ends at P4.
+# Scripted team (the whole team on one route, 1000 spawn seeds): the centre
+# first, then P0 -> P1 -> P2 -> P3, uses every POI up at step 170-175 of 256;
+# the ring first and the centre last (the _ord order) at step 188-200.
+# rover_<n>a_5poi_c2_30x30 (n = 4, 6, 8, 10, 12) are this group with more
+# rovers and the same couplings.
 defaults:
   - rover_4a_2poi_c2
   - _self_
 
 env:
   n_agents: 2
-  max_steps: 256                         # scripted route finishes at 153-164 (1000 seeds)
+  max_steps: 256
   world_size: [30.0, 30.0]
   spawn_region: [13.0, 17.0, 13.0, 17.0]   # around P4
   dynamics:
@@ -35,8 +35,8 @@ env:
     value: 1.0
     rate: 0.1
     entries:
-      - {position: [15.0, 27.0], coupling: 2}   # top, first
-      - {position: [27.0, 15.0], coupling: 2}   # right
-      - {position: [15.0, 3.0], coupling: 2}    # bottom
-      - {position: [3.0, 15.0], coupling: 2}    # left
-      - {position: [15.0, 15.0], coupling: 2, value: 4.0, rate: 0.2}   # centre, last
+      - {position: [15.0, 27.0], coupling: 2}   # P0 top
+      - {position: [27.0, 15.0], coupling: 2}   # P1 right
+      - {position: [15.0, 3.0], coupling: 2}    # P2 bottom
+      - {position: [3.0, 15.0], coupling: 2}    # P3 left
+      - {position: [15.0, 15.0], coupling: 2, value: 4.0, rate: 0.2}   # P4 centre

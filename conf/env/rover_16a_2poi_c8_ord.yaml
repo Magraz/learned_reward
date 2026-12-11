@@ -5,6 +5,7 @@ defaults:
 env:
   n_agents: 16
   pois:
+    enforce_order: true               # the base group sets false
     entries:
       - {position: [2.0, 8.0], coupling: 8, order: 0}
       - {position: [8.0, 2.0], coupling: 8, order: 1}

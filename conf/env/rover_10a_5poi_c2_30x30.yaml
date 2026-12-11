@@ -1,0 +1,10 @@
+# @package _global_
+# rover_2a_5poi_c2_30x30 (see it for the layout) with 10 rovers. Every
+# coupling stays 2, so the team can split into 5 pairs, and up to 5 POIs can
+# pay at once.
+defaults:
+  - rover_2a_5poi_c2_30x30
+  - _self_
+
+env:
+  n_agents: 10

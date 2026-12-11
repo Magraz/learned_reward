@@ -8,6 +8,7 @@ defaults:
 
 env:
   pois:
+    enforce_order: true               # the base group sets false
     entries:
       - {position: [5.0, 4.0], coupling: 1, radius: 1.25, value: 1.0, rate: 0.01, order: 2}
       - {position: [2.0, 6.0], coupling: 1, radius: 0.75, value: 3.0, rate: 0.02, order: 1}

@@ -46,7 +46,7 @@ env:
     # true: a POI pays only once every POI of a lower `order` is used up.
     # false: `order` locks no reward and acts only through
     # hide_until_unlocked (reveal POIs in order, score the unordered task).
-    enforce_order: false
+    enforce_order: false             # off unless set: an ordered group sets true itself
     hide_until_unlocked: false       # true: hidden until its order is reached
     # false: a used-up POI is still sensed, exactly like a live one.
     # true: hidden once used up (the rule of every run before 2026-11-04;

@@ -1871,8 +1871,9 @@ A pure-JAX, physics-free 2D multi-rover world. Rovers steer; points of interest
 - **Temporal coupling (POI `order`, added 2026-11-02).** Every POI has an
   integer consumption `order` (`POIState.order`, int32), next to its spatial
   `coupling`. Its order is reached once every POI of a lower order is used up
-  (`pois.order_reached`); by default it pays only from then on. Equal orders
-  constrain nothing, and gaps in the numbering do not matter.
+  (`pois.order_reached`); with `enforce_order: true` it pays only from then
+  on. Equal orders constrain nothing, and gaps in the numbering do not
+  matter.
   - Set per entry in `pois.entries` (`order:`, integer ≥ 0, default 0), so
     every existing variant (all 0) is unchanged. It is a key of the `static`
     POI model, not a separate `type:`: the pytree state cannot hold `None`, so
@@ -1884,18 +1885,36 @@ A pure-JAX, physics-free 2D multi-rover world. Rovers steer; points of interest
   - The lock is read from the budgets at the start of the step: a POI unlocks
     on the step after the last earlier POI's final payout.
   - **`enforce_order` (added 2026-11-05)**, a POI key like the hide flags (a
-    `pois:` block default that an entry overrides; the base group sets
-    `true`). `false`: the order locks no reward, so the scored task is the
-    unordered layout's, and the order acts only through
+    `pois:` block default that an entry overrides). `true`: a POI pays only
+    once its order is reached. `false`: the order locks no reward, so the
+    scored task is the unordered layout's, and the order acts only through
     `hide_until_unlocked`, which still follows `order_reached`. That pair
     reveals POIs in order without changing the task, i.e. an observation-only
     change. With neither flag the order does nothing. Not in the results
     path.
+  - **Off unless set (2026-12-11, the author's choice).** The base group and
+    `StaticPOIs` both default to `false`, so an ordered group must set
+    `enforce_order: true` itself.
+    - Until that day both defaulted to `true`. The base group was changed
+      in commit `f3c8452`, `StaticPOIs` the same day.
+    - Every `_ord` group sets it under `pois:`. An `_ord_hidden` group
+      inherits it from its `_ord` group; a plain `_hidden` group still sets
+      `false`.
+    - Checked: each of the 193 groups that existed before the change builds
+      the same env as before. That covers the composed config and the flag
+      on every POI above the lowest order, the only POIs where it acts.
+    - The env that `reward_base` builds (`base_env_config`) drops the key,
+      so it now gets `false`, like an unordered yaml group. With every order
+      0 the flag acts on nothing, so its behaviour is unchanged.
   - `StaticPOIs` warns when a POI is ordered after one that can never pay
     (coupling > `n_agents`): it never unlocks (enforced) or is never sensed
-    (not enforced, hidden). It also warns when `enforce_order: false` is set
-    only on POIs of the lowest order (nothing to enforce), and when POIs above
-    the lowest order neither enforce it nor hide (the order acts on nothing).
+    (not enforced, hidden). It also warns when `enforce_order: true` is set
+    but none of the POIs it is set on has an order above the lowest (nothing
+    to enforce; before 2026-12-11 it warned about `false` there, the
+    then non-default value). And it warns when POIs above the lowest order
+    neither enforce it nor hide (the order acts on nothing), which catches an
+    ordered group that forgot `enforce_order: true`. No group warns (checked
+    2026-12-11, the `reward_base` env included).
   - **Scored with and without the order.** `reward` scores a run in its own
     env, so an `_ord` group's `reward` is the ordered task and not comparable
     to its unordered group's; `_ord` → `_ord_hidden` compares the same task
@@ -2271,7 +2290,8 @@ A pure-JAX, physics-free 2D multi-rover world. Rovers steer; points of interest
   | `rover_16a_6poi_c844844_ord` (`_hidden`) | same | 44 (42–47) |
   | `rover_6a_3poi_c3_implicit` | 3 × 2→0, 3 × 1 | never solved: return 7.89 (7.79–7.98) of 10 |
   | `rover_6a_3poi_c3_implicit_ord` (`_hidden`) | 3 × 2→0, 3 × 1 (second team waits at POI 1) | never solved: return 6.44 (6.36–6.52) of 10 |
-  | `rover_2a_5poi_c2_30x30_ord` (2026-12-11) | 2 × 0→1→2→3→4 (its order is this route) | 159 (153–164) |
+  | `rover_<n>a_5poi_c2_30x30` for n = 2, 4, 6, 8, 10, 12 (2026-12-11) | n × 4→0→1→2→3 | 172 / 171 / 170 / 170 / 170 / 170 (170–175) |
+  | `rover_<n>a_5poi_c2_30x30_ord` for n = 2, 4, 6, 8, 10, 12 (2026-12-11) | n × 0→1→2→3→4 (its order is this route) | 194 / 191 / 190 / 190 / 190 / 189 (188–200) |
 
   A POI in parentheses is never reached (the POI before it is never used up)
   and is on the route only because `plan_routes` needs every POI on some
@@ -2469,27 +2489,47 @@ A pure-JAX, physics-free 2D multi-rover world. Rovers steer; points of interest
         POI 1 about 10 steps later than the lone rover (step 64-67 against
         55-58), which used up the slack hiding needs. The spare steps above
         are scripted; larger teams likely lose more.
-  - **`rover_2a_5poi_c2_30x30_ord` (2026-12-11)**: a plus layout with
-    an enforced clockwise order that ends in the middle.
-    - 2 rovers, 5 POIs of coupling 2 (one POI pays at a time), 30×30 arena,
-      global sensing, used-up POIs still sensed, nothing hidden. Every POI
-      has value 1.0, rate 0.1, radius 1 (50 paying steps, maximum 5.0).
-    - POIs 0-3 lie 10 units from the centre: top (15, 25), right (25, 15),
-      bottom (15, 5), left (5, 15). POI 4 is the centre (15, 15). Orders
-      0-4 follow the index, so the order runs clockwise as the figures draw
-      the arena (y up) and ends at the centre.
-    - The team spawns in `[13, 17]²`, around POI 4, so the POI nearest the
-      start pays last. The layout is symmetric, so only the `order` key
-      sets the order; it is not implicit.
-    - `max_steps` 200: the scripted route (the whole team in order) finishes
-      at step 153-164 over 1000 seeds. The slack is for learned teams, which
-      are slower; under the enforced order it lets no other order pay.
-    - Only this group exists (the author's choice): no unordered base,
-      `_hidden`, `_ord_hidden` or `_gs` twin. The `_ord` suffix leaves the
-      plain name for an unordered base. It pins every key it depends on
-      rather than inheriting them.
-    - Smoke-trained 2026-12-11 (`rmappo`, 2 updates, CPU). No training
-      result.
+  - **`rover_<n>a_5poi_c2_30x30` and `_ord` (2026-12-11)**: a plus layout,
+    for n = 2, 4, 6, 8, 10, 12 (12 groups).
+    - 5 POIs of coupling 2, 30×30 arena, global sensing, used-up POIs still
+      sensed, nothing hidden, `max_steps` 256, radius 1.
+    - POIs 0-3 lie 12 units from the centre and 3 from the wall: top
+      (15, 27), right (27, 15), bottom (15, 3), left (3, 15). Each has value
+      1.0 at rate 0.1 (10 paying steps).
+    - POI 4 is the centre (15, 15): value 4.0 at rate 0.2 (20 paying steps),
+      half of the maximum return, 8.0.
+    - The team spawns in `[13, 17]²`, around POI 4.
+    - `rover_2a_5poi_c2_30x30` has no order. Its `_ord` (inheriting it) sets
+      orders 0-4 by index with `enforce_order: true`: clockwise as the
+      figures draw the arena (y up), ending at the centre. The POI nearest
+      the start, worth half the return, therefore pays last. The layout is
+      symmetric, so only the `order` key sets the order.
+    - **Larger teams.** `rover_<n>a_...` for n ≥ 4 inherits the 2-rover
+      group with the same suffix and sets only `n_agents` (checked: each
+      composes to its source plus `n_agents`).
+      - Every coupling stays 2 (the author's choice, over coupling = team
+        size). Random rovers meet a coupling of 2 easily, while the 20×20
+        layouts showed that a coupling of 4 or 6 is never met by chance.
+      - Unordered, the team can split into n/2 pairs and work up to
+        min(n/2, 5) POIs at once. Under `_ord`, one POI pays at a time, so
+        the extra pairs can only wait at later POIs.
+    - **Plans** (`ROUTE_PLANS`, one comprehension): the whole team on one
+      route.
+      - Unordered: the centre first, then the ring clockwise (4→0→1→2→3).
+        Best of three whole-team routes over 1000 seeds: with 2 rovers it
+        finishes at step 170-175, against 188-200 for the centre last and
+        193-203 for 0→4→2→1→3.
+      - `_ord`: its order, 0→1→2→3→4.
+      - Split plans were not searched. With more rovers they would finish
+        much sooner unordered (5 pairs can work every POI at once).
+    - **Untrained policies collect the centre in the unordered groups.**
+      The spawn box overlaps POI 4's disc, so with many rovers two of them
+      often stand in it from the start. Two `rmappo` updates on
+      `rover_12a_5poi_c2_30x30` already evaluate at 3.78 of 8.0. Under
+      `_ord` the centre is locked until last: 0.03 there, and 3.11 with
+      the order removed (`reward_base`).
+    - Smoke-trained 2026-12-11 (`rmappo`, 2 updates, CPU): `rover_2a_*_ord`
+      and both 12-rover groups. No training result.
   - **`rover_16a_6poi_c844844`, the timing.** Couplings sum to 32 = 2 × 16
     rovers, so two waves: 8 rovers on each coupling-8 POI, (10,12) and
     (10,8), about 2 units from the spawn box; then 4 rovers per corner, each
@@ -2593,7 +2633,9 @@ A pure-JAX, physics-free 2D multi-rover world. Rovers steer; points of interest
   is NaN-padded to full length; and both stacks train end to end (3 updates)
   writing `reward_base` the length of `reward`, equal to it on
   `rover_4a_2poi_c2` and ≥ it on `rover_4a_2poi_c2_ord`.
-  `enforce_order`: default on, per-entry override, non-boolean rejected; not
+  `enforce_order`: default off, per-entry override, non-boolean rejected
+  (the ordered-reward tests set it, through `make_env(...,
+  enforce_order=True)`); not
   enforced, a POI pays (difference rewards included) before its order is
   reached; not enforced and not hidden, `rover_4a_2poi_c2_ord` equals
   `rover_4a_2poi_c2` (scripted episodes, rewards, observations); not

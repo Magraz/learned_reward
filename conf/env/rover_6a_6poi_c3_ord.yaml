@@ -11,6 +11,7 @@ defaults:
 
 env:
   pois:
+    enforce_order: true               # the base group sets false
     entries:
       - {position: [7.0, 9.5], coupling: 3, rate: 0.01, order: 3}
       - {position: [4.835, 5.75], coupling: 3, rate: 0.01, order: 4}

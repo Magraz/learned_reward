@@ -2,10 +2,11 @@
 
 Every POI carries a consumption ``order`` (its temporal coupling, next to the
 spatial ``coupling``). Its order is reached once every POI of a lower order is
-used up (``order_reached``). By default (``enforce_order``) a POI can pay only
-from then on; ``unlocked`` is the one definition of when a POI may pay, and the
-reward and the scripted policies both read it. With ``enforce_order`` false the
-order locks nothing and acts only on what the rovers sense. Every POI, used up
+used up (``order_reached``). With ``enforce_order`` (off by default, so an
+ordered layout must set it) a POI can pay only from then on; ``unlocked`` is
+the one definition of when a POI may pay, and the reward and the scripted
+policies both read it. With ``enforce_order`` false the order locks nothing
+and acts only on what the rovers sense. Every POI, used up
 or not, is sensed by the rovers, except a POI flagged ``hide_until_unlocked``
 until its order is reached and a POI flagged ``hide_when_used_up`` once it is
 used up; ``visible`` is the one definition of what the rovers can sense.
@@ -96,9 +97,9 @@ class StaticPOIs(POIModel):
         value: total reward the POI can pay in one episode.
         rate: reward paid per step while its coupling is met; the POI is used
             up after ``ceil(value / rate)`` coupled steps.
-        enforce_order: true or false. True (the default): the POI pays only
-            once its order is reached (see ``unlocked``). False: its order
-            locks nothing; it pays whenever its coupling is met and acts only
+        enforce_order: true or false. True: the POI pays only once its
+            order is reached (see ``unlocked``). False (the default, as in
+            the yaml base group): its order locks nothing; it pays whenever its coupling is met and acts only
             through ``hide_until_unlocked``, which still follows the order.
             The scored team reward is then the unordered layout's.
         hide_until_unlocked: true or false. A flagged POI is not sensed by the
@@ -118,7 +119,7 @@ class StaticPOIs(POIModel):
         radius=1.0,
         value=1.0,
         rate=0.05,
-        enforce_order=True,
+        enforce_order=False,
         hide_until_unlocked=False,
         hide_when_used_up=False,
     ):
@@ -188,12 +189,14 @@ class StaticPOIs(POIModel):
                 "has an order above the lowest, so none is ever locked or hidden.",
                 stacklevel=2,
             )
-        unenforced = ~self.enforce_order
-        if unenforced.any() and not (unenforced & later).any():
+        # enforce_order is off by default, so only setting it true can be a
+        # mistake: on POIs none of which has an order above the lowest (e.g. an
+        # unordered layout), it locks nothing.
+        if self.enforce_order.any() and not (self.enforce_order & later).any():
             warnings.warn(
-                "enforce_order is false on POIs "
-                f"{np.flatnonzero(unenforced).tolist()}, but none of them has an "
-                "order above the lowest, so the flag changes nothing.",
+                "enforce_order is true on POIs "
+                f"{np.flatnonzero(self.enforce_order).tolist()}, but none of them has "
+                "an order above the lowest, so the flag changes nothing.",
                 stacklevel=2,
             )
         if later.any() and not (later & (self.enforce_order | self.hide_until_unlocked)).any():

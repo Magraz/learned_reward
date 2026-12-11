@@ -51,11 +51,12 @@ def _run_on_cpu():
         yield
 
 
-def make_env(n_agents=2, entries=None, observation=None, reward=None, **kwargs):
+def make_env(n_agents=2, entries=None, observation=None, reward=None,
+             enforce_order=False, **kwargs):
     entries = entries or [{"position": [5.0, 5.0], "coupling": 2}]
     return BaseRoverEnv(
         n_agents,
-        StaticPOIs(entries, radius=1.0, value=1.0, rate=0.05),
+        StaticPOIs(entries, radius=1.0, value=1.0, rate=0.05, enforce_order=enforce_order),
         observation,
         reward,
         world_size=(10.0, 10.0),
@@ -394,7 +395,8 @@ def test_a_poi_unlocks_once_every_lower_order_is_used_up():
     env = make_env(entries=[{"position": [2.0, 2.0], "coupling": 1, "order": 0},
                             {"position": [8.0, 2.0], "coupling": 1, "order": 2},
                             {"position": [8.0, 8.0], "coupling": 1, "order": 2},
-                            {"position": [2.0, 8.0], "coupling": 1, "order": 5}])
+                            {"position": [2.0, 8.0], "coupling": 1, "order": 5}],
+                   enforce_order=True)
     pois = env.pois.init(jax.random.PRNGKey(0), env)
     remaining = jnp.asarray([[1.0, 1.0, 1.0, 1.0],
                              [0.0, 1.0, 1.0, 1.0],
@@ -413,7 +415,8 @@ def test_a_poi_unlocks_once_every_lower_order_is_used_up():
 
 def test_a_later_poi_pays_only_from_the_step_after_the_earlier_one_is_used_up():
     env = make_env(entries=[{"position": [2.0, 5.0], "coupling": 1, "order": 0},
-                            {"position": [8.0, 5.0], "coupling": 1, "order": 1}])
+                            {"position": [8.0, 5.0], "coupling": 1, "order": 1}],
+                   enforce_order=True)
     state = state_at(env, [[2, 5], [8, 5]])  # each coupling met throughout
     payouts, unlocks, terminated = [], [], []
     for _ in range(45):
@@ -433,7 +436,8 @@ def test_a_later_poi_pays_only_from_the_step_after_the_earlier_one_is_used_up():
 
 def test_a_locked_poi_pays_no_one_even_with_its_coupling_met():
     env = make_env(n_agents=3, entries=[{"position": [2.0, 5.0], "coupling": 1, "order": 0},
-                                        {"position": [8.0, 5.0], "coupling": 2, "order": 1}])
+                                        {"position": [8.0, 5.0], "coupling": 2, "order": 1}],
+                   enforce_order=True)
     _, _, r, _, _, info = env.step(state_at(env, [[8, 5], [8.5, 5], [5, 5]]), stay(3))
     np.testing.assert_array_equal(np.asarray(info["poi_active"]), [False, False])
     assert float(info["task_reward"]) == 0.0
@@ -479,7 +483,8 @@ def test_a_masked_poi_still_unlocks_the_pois_ordered_after_it():
     """A masked POI drains as without the mask, so a POI of a higher order
     unlocks on time: P0 is used up on this step, masked or not."""
     env = make_env(n_agents=3, entries=[{"position": [2.0, 5.0], "coupling": 1, "order": 0},
-                                        {"position": [8.0, 5.0], "coupling": 2, "order": 1}])
+                                        {"position": [8.0, 5.0], "coupling": 2, "order": 1}],
+                   enforce_order=True)
     state = state_at(env, [[2, 5], [8, 5], [8.5, 5]], remaining=[0.05, 1.0])
     hide_p0 = jnp.array([False, True])
     _, masked, r, terminated, _, info = env.step(state, stay(3), hide_p0)
@@ -587,6 +592,7 @@ def test_the_scripted_team_works_ordered_pois_in_their_order():
     the locked P0 forever."""
     cfg = load_env_config("rover_4a_2poi_c2", ["env.n_agents=2"])
     cfg["pois"]["entries"][0]["order"] = 1
+    cfg["pois"]["enforce_order"] = True  # the base group sets false
     env = make_rover_env(cfg)
     traj = rollout(env, make_scripted_coalition_policy(env), jax.random.PRNGKey(0))
     np.testing.assert_allclose(traj.episode_return, 2.0, atol=1e-5)
@@ -733,16 +739,16 @@ def test_hide_until_unlocked_must_be_a_bool_and_warns_where_it_never_acts():
         StaticPOIs(entries, hide_until_unlocked=True)
 
 
-def test_enforce_order_defaults_on_and_an_entry_overrides_the_block_default():
+def test_enforce_order_defaults_off_and_an_entry_overrides_the_block_default():
     entries = [{"position": [2.0, 5.0], "coupling": 1, "order": 0},
-               {"position": [8.0, 5.0], "coupling": 1, "order": 1, "enforce_order": False},
+               {"position": [8.0, 5.0], "coupling": 1, "order": 1, "enforce_order": True},
                {"position": [5.0, 8.0], "coupling": 1, "order": 1}]
-    _, state = make_env(entries=entries).reset(jax.random.PRNGKey(0))
-    np.testing.assert_array_equal(state.pois.enforce_order, [True, False, True])
+    _, state = BaseRoverEnv(2, StaticPOIs(entries)).reset(jax.random.PRNGKey(0))
+    np.testing.assert_array_equal(state.pois.enforce_order, [False, True, False])
     assert state.pois.enforce_order.dtype == jnp.bool_
-    entries[1]["enforce_order"] = True
-    pois = StaticPOIs(entries, enforce_order=False)
-    np.testing.assert_array_equal(pois.enforce_order, [False, True, False])
+    entries[1]["enforce_order"] = False
+    pois = StaticPOIs(entries, enforce_order=True)
+    np.testing.assert_array_equal(pois.enforce_order, [True, False, True])
     with pytest.raises(ValueError, match="enforce_order must be true or false"):
         make_env(entries=[{"position": [5.0, 5.0], "coupling": 1, "enforce_order": 0}])
 
@@ -788,9 +794,8 @@ def test_hide_until_unlocked_follows_the_order_when_it_is_not_enforced():
     hidden."""
     entries = [{"position": [3.0, 5.0], "coupling": 1, "order": 0},
                {"position": [7.0, 5.0], "coupling": 1, "order": 1, "hide_until_unlocked": True}]
-    enforced = make_env(entries=entries)
-    entries[1]["enforce_order"] = False
-    free = make_env(entries=entries)
+    enforced = make_env(entries=entries, enforce_order=True)
+    free = make_env(entries=entries)  # enforce_order off by default
     one = (1 - 2 / free.world_diagonal) / 2  # one POI at distance 2, of 2 POIs
     for remaining in ([1.0, 1.0], [0.0, 1.0], [1.0, 0.0], [0.0, 0.0]):
         obs = free.observe(state_at(free, [[5, 5], [1, 1]], remaining=remaining))
@@ -810,18 +815,21 @@ def test_hide_until_unlocked_follows_the_order_when_it_is_not_enforced():
 def test_enforce_order_warns_where_it_changes_nothing():
     entries = [{"position": [2.0, 5.0], "coupling": 1, "order": 0},
                {"position": [8.0, 5.0], "coupling": 1, "order": 1}]
-    # Unenforced on the lowest order only: no POI it could act on.
-    with pytest.warns(UserWarning, match=r"enforce_order is false on POIs \[0\]"):
-        make_env(entries=[{**entries[0], "enforce_order": False}, entries[1]])
-    # Unenforced on an unordered layout: there is no order to enforce.
-    with pytest.warns(UserWarning, match=r"enforce_order is false on POIs \[0, 1\]"):
-        StaticPOIs([{**e, "order": 0} for e in entries], enforce_order=False)
-    # Unenforced on every POI and nothing hidden: the order acts on nothing.
+    # Enforced on the lowest order only: no POI it could act on.
+    with pytest.warns(UserWarning, match=r"enforce_order is true on POIs \[0\]"):
+        make_env(entries=[{**entries[0], "enforce_order": True}, entries[1]])
+    # Enforced on an unordered layout: there is no order to enforce.
+    with pytest.warns(UserWarning, match=r"enforce_order is true on POIs \[0, 1\]"):
+        StaticPOIs([{**e, "order": 0} for e in entries], enforce_order=True)
+    # Not enforced (the default) and nothing hidden: the order acts on nothing.
     with pytest.warns(UserWarning, match=r"POIs \[1\] have an order above the lowest"):
-        StaticPOIs(entries, enforce_order=False)
-    # Unenforced but revealed in order: the intended use, no warning.
+        StaticPOIs(entries)
+    # No warning: an unordered layout left at the default, an ordered one
+    # enforced on every POI, and one revealed in order without enforcing.
     with warnings.catch_warnings():
         warnings.simplefilter("error")
+        StaticPOIs([{**e, "order": 0} for e in entries])
+        StaticPOIs(entries, enforce_order=True)
         StaticPOIs(entries, enforce_order=False, hide_until_unlocked=True)
 
 
@@ -951,12 +959,12 @@ def test_pois_ordered_after_one_that_can_never_pay_warn():
                {"position": [8.0, 8.0], "coupling": 1, "order": 0}]
     with pytest.warns(UserWarning, match="can never pay"), \
             pytest.warns(UserWarning, match=r"POIs \[1\] are ordered after .* never unlock"):
-        make_env(n_agents=2, entries=entries)
+        make_env(n_agents=2, entries=entries, enforce_order=True)
     # Not enforced, P1 pays anyway; flagged, it is never sensed instead.
     entries[1].update(enforce_order=False, hide_until_unlocked=True)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        make_env(n_agents=2, entries=entries)
+        make_env(n_agents=2, entries=entries, enforce_order=True)
     messages = [str(w.message) for w in caught]
     assert any("POIs [1] are ordered after" in m and "never sensed" in m for m in messages)
     assert not any("never unlock" in m for m in messages)
