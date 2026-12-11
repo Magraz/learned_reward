@@ -1,0 +1,42 @@
+# @package _global_
+# Rover domain: a plus-shaped layout with an enforced clockwise order that ends
+# in the middle. 2 rovers, 5 POIs of coupling 2 (the whole team must be inside a
+# POI for it to pay, so one POI pays at a time), 30x30 arena, global sensing,
+# used-up POIs still sensed.
+#   P0 top (15, 25), P1 right (25, 15), P2 bottom (15, 5), P3 left (5, 15):
+#   10 units from the centre, 5 from the wall, 14.1 from their neighbours.
+#   P4 centre (15, 15), last.
+# The order is clockwise as the figures draw the arena (y up): P0 -> P1 -> P2
+# -> P3 -> P4. It is enforced (`enforce_order: true`): a POI pays only once
+# every POI of a lower order is used up. Nothing is hidden, so the rovers sense
+# every POI from step 0, locked or used up alike.
+# The team spawns in a 4x4 box centred on P4, so the POI nearest the start is
+# the one that pays last. The layout is symmetric, so no order is implied by
+# distances or values; the `order` key alone sets it.
+# Paying steps: 5 POIs x value 1.0 / rate 0.1 = 50 in every order.
+# Everything the design depends on is pinned here, not inherited.
+defaults:
+  - rover_4a_2poi_c2
+  - _self_
+
+env:
+  n_agents: 2
+  max_steps: 256                         # scripted route finishes at 153-164 (1000 seeds)
+  world_size: [30.0, 30.0]
+  spawn_region: [13.0, 17.0, 13.0, 17.0]   # around P4
+  dynamics:
+    max_speed: 0.5
+    max_turn: 0.7853981633974483
+  observation:
+    sensor_radius: null                    # global sensing
+  pois:
+    type: static
+    radius: 1.0
+    value: 1.0
+    rate: 0.1
+    entries:
+      - {position: [15.0, 27.0], coupling: 2}   # top, first
+      - {position: [27.0, 15.0], coupling: 2}   # right
+      - {position: [15.0, 3.0], coupling: 2}    # bottom
+      - {position: [3.0, 15.0], coupling: 2}    # left
+      - {position: [15.0, 15.0], coupling: 2, value: 4.0, rate: 0.2}   # centre, last

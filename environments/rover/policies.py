@@ -142,6 +142,9 @@ ROUTE_PLANS = {
     # until POI 2 is used up, and POI 0 never unlocks (POI 1 is never used up).
     "rover_6a_3poi_c3_implicit": (((2, 0), 3), ((1,), 3)),
     "rover_6a_3poi_c3_implicit_ord": (((2, 0), 3), ((1,), 3)),
+    # Plus layout, coupling = team size: the whole team takes the enforced
+    # clockwise order (top, right, bottom, left, then the centre).
+    "rover_2a_5poi_c2_30x30_ord": (((0, 1, 2, 3, 4), 2),),
 }
 # More rovers than the coupling needs (2026-12-01): `rover_<n>a_<family>_gs`
 # and `_hidden_gs` are `rover_<n0>a_<family>`'s groups with n = n0 + 1 .. n0 + 3

@@ -455,6 +455,22 @@ uncommitted change). It is set to the rover groups and `rmappo` / `mappo_mlp`.
 Cell 0 defines `load_reward_runs(batches)` and
 `summarize_rewards(df, group_cols)`, which give the mean ± standard error of the
 mean over trials at each exact `total_steps`. Both reward figures use them.
+- **SMAX batches plot the win rate (added 2026-12-11).**
+  - `plotted_metric(batch)` (cell 0) picks the series from the batch name. A
+    batch whose name contains `smax` plots `win_rate`: the share of
+    deterministic evaluation episodes won, in [0, 1]. Every other batch plots
+    `reward`.
+  - `load_reward_runs` puts the chosen series in the runs' `reward` column, so
+    cells 1-3 plot it unchanged. It raises a `KeyError` on a run without that
+    series.
+  - Y labels and titles name what is plotted (`metric_axis_label`,
+    `set_metric_ylabel`, e.g. "Win rate / Reward by batch").
+  - The check is on the batch (env group), the part of the path that names
+    SMAX. A SMAX name in `experiments` finds no runs, because the path is
+    `<batch>/<experiment>/<trial>`. Nothing is printed when that happens:
+    cell 2 drops the missing paths, and only its trials table shows 0.
+  - A `max_rew_possible` entry for a SMAX batch is in win-rate units (at most
+    1.0).
 - **Single reward plot (cell 1):** every batch in `batches` on one axis.
 - **Multi-batch reward grid (cell 2):** one subplot per batch in
   `multi_batches`, filled row by row, the same `experiments` and `trials` in each,
@@ -479,6 +495,16 @@ mean over trials at each exact `total_steps`. Both reward figures use them.
     first column keeps y tick labels. Ignored when
     `multi_batches_share_y_axis` is `true`. Both grids get it through
     `make_multi_batch_grid`.
+  - **Since 2026-12-11 both flags share a range only between subplots of the
+    same series** (`plotted_metric`), so a win-rate subplot beside a reward
+    subplot keeps its [0, 1] range.
+    - `make_multi_batch_grid(batches)` takes the batch names instead of their
+      number, and links the shared axes itself (`ax.sharey`).
+    - A subplot keeps its y tick labels and y label only when it is the
+      leftmost of its row plotting its series (`first_in_row_with_metric`).
+      With one series that is the first column, as before.
+    - Rover-only grids render pixel for pixel as before, in all three sharing
+      modes (checked 2026-12-11).
   - `max_rew_possible` (optional mapping, added 2026-11-09): batch (env group)
     name → highest possible reward, drawn as a grey dashed horizontal line in
     that batch's subplot and listed in the legend as "Max possible reward".
@@ -493,8 +519,9 @@ mean over trials at each exact `total_steps`. Both reward figures use them.
     unsolved one it is the best plan found, not a proven maximum.
   - Cell 0 holds the helpers both grids use (here and in cell 3):
     `multi_batch_grid_shape` (rows and columns), `make_multi_batch_grid` (the
-    figure and its axes), `max_rewards_by_batch`
-    and `draw_max_reward`.
+    figure and its axes), `max_rewards_by_batch`, `draw_max_reward`,
+    `plotted_metric`, `metric_axis_label`, `set_metric_ylabel` and
+    `first_in_row_with_metric`.
 - **Reward by update (cell 3):** both figures again with the PPO update number
   on the x axis. `load_reward_runs` adds an `update` column (the row position:
   every stats row is one update), and `summarize_rewards(..., x="update")`
@@ -2244,6 +2271,7 @@ A pure-JAX, physics-free 2D multi-rover world. Rovers steer; points of interest
   | `rover_16a_6poi_c844844_ord` (`_hidden`) | same | 44 (42–47) |
   | `rover_6a_3poi_c3_implicit` | 3 × 2→0, 3 × 1 | never solved: return 7.89 (7.79–7.98) of 10 |
   | `rover_6a_3poi_c3_implicit_ord` (`_hidden`) | 3 × 2→0, 3 × 1 (second team waits at POI 1) | never solved: return 6.44 (6.36–6.52) of 10 |
+  | `rover_2a_5poi_c2_30x30_ord` (2026-12-11) | 2 × 0→1→2→3→4 (its order is this route) | 159 (153–164) |
 
   A POI in parentheses is never reached (the POI before it is never used up)
   and is on the route only because `plan_routes` needs every POI on some
@@ -2441,6 +2469,27 @@ A pure-JAX, physics-free 2D multi-rover world. Rovers steer; points of interest
         POI 1 about 10 steps later than the lone rover (step 64-67 against
         55-58), which used up the slack hiding needs. The spare steps above
         are scripted; larger teams likely lose more.
+  - **`rover_2a_5poi_c2_30x30_ord` (2026-12-11)**: a plus layout with
+    an enforced clockwise order that ends in the middle.
+    - 2 rovers, 5 POIs of coupling 2 (one POI pays at a time), 30×30 arena,
+      global sensing, used-up POIs still sensed, nothing hidden. Every POI
+      has value 1.0, rate 0.1, radius 1 (50 paying steps, maximum 5.0).
+    - POIs 0-3 lie 10 units from the centre: top (15, 25), right (25, 15),
+      bottom (15, 5), left (5, 15). POI 4 is the centre (15, 15). Orders
+      0-4 follow the index, so the order runs clockwise as the figures draw
+      the arena (y up) and ends at the centre.
+    - The team spawns in `[13, 17]²`, around POI 4, so the POI nearest the
+      start pays last. The layout is symmetric, so only the `order` key
+      sets the order; it is not implicit.
+    - `max_steps` 200: the scripted route (the whole team in order) finishes
+      at step 153-164 over 1000 seeds. The slack is for learned teams, which
+      are slower; under the enforced order it lets no other order pay.
+    - Only this group exists (the author's choice): no unordered base,
+      `_hidden`, `_ord_hidden` or `_gs` twin. The `_ord` suffix leaves the
+      plain name for an unordered base. It pins every key it depends on
+      rather than inheriting them.
+    - Smoke-trained 2026-12-11 (`rmappo`, 2 updates, CPU). No training
+      result.
   - **`rover_16a_6poi_c844844`, the timing.** Couplings sum to 32 = 2 × 16
     rovers, so two waves: 8 rovers on each coupling-8 POI, (10,12) and
     (10,8), about 2 units from the spawn box; then 4 rovers per corner, each
